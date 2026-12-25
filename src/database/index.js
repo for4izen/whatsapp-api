@@ -48,7 +48,20 @@ db.serialize(() => {
   db.run('PRAGMA journal_mode = WAL;')
   db.run('PRAGMA foreign_keys = ON;')
 
-
+  db.run(`
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      keyHash TEXT NOT NULL UNIQUE,
+      keyPrefix TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SUSPENDED', 'REVOKED')),
+      maxInstances INTEGER NOT NULL DEFAULT 1,
+      lastUsedAt TEXT,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    )
+  `)
 
   db.run(`
     CREATE TABLE IF NOT EXISTS typebot_flows (
@@ -77,37 +90,7 @@ db.serialize(() => {
     )
   `)
 
-  db.run(`
-    CREATE TABLE IF NOT EXISTS session_settings (
-      sessionId TEXT PRIMARY KEY,
-      logsEnabled INTEGER DEFAULT 1,
-      updatedAt TEXT
-    )
-  `)
-
-  db.run(`
-    CREATE TABLE IF NOT EXISTS message_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      messageId TEXT UNIQUE,
-      sessionId TEXT NOT NULL,
-      direction TEXT NOT NULL,
-      fromNumber TEXT NOT NULL,
-      toNumber TEXT NOT NULL,
-      chatName TEXT,
-      senderName TEXT,
-      author TEXT,
-      body TEXT,
-      type TEXT,
-      hasMedia INTEGER DEFAULT 0,
-      mediaPath TEXT,
-      mimeType TEXT,
-      ack INTEGER DEFAULT 0,
-      timestamp INTEGER,
-      createdAt TEXT
-    )
-  `)
-
-  // Tabela de instâncias / sessões com metadados e webhook individual por sessão
+  // Tabela de instâncias / sessões com metadados, webhook individual e dono (ownerKeyId)
   db.run(`
     CREATE TABLE IF NOT EXISTS sessions (
       sessionId TEXT PRIMARY KEY,
@@ -116,26 +99,20 @@ db.serialize(() => {
       tag TEXT,
       webhook TEXT,
       status TEXT DEFAULT 'DISCONNECTED',
+      ownerKeyId INTEGER REFERENCES api_keys(id) ON DELETE SET NULL,
       createdAt TEXT,
       updatedAt TEXT
     )
   `)
 
-  // Migrações graduais de colunas adicionais se a tabela já existia
-  db.run('ALTER TABLE message_logs ADD COLUMN chatName TEXT;', () => {})
-  db.run('ALTER TABLE message_logs ADD COLUMN senderName TEXT;', () => {})
-  db.run('ALTER TABLE message_logs ADD COLUMN author TEXT;', () => {})
-  db.run('ALTER TABLE message_logs ADD COLUMN mediaPath TEXT;', () => {})
-  db.run('ALTER TABLE message_logs ADD COLUMN mimeType TEXT;', () => {})
+  // Migração gradual para bancos existentes sem ownerKeyId
+  db.run('ALTER TABLE sessions ADD COLUMN ownerKeyId INTEGER REFERENCES api_keys(id) ON DELETE SET NULL;', () => {})
 
-
+  db.run('CREATE INDEX IF NOT EXISTS idx_api_keys_keyHash ON api_keys(keyHash);')
+  db.run('CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys(status);')
+  db.run('CREATE INDEX IF NOT EXISTS idx_sessions_ownerKeyId ON sessions(ownerKeyId);')
   db.run('CREATE INDEX IF NOT EXISTS idx_user_states_session ON user_states(sessionId);')
   db.run('CREATE INDEX IF NOT EXISTS idx_session_logs_session ON session_logs(sessionId);')
-  db.run('CREATE INDEX IF NOT EXISTS idx_message_logs_session ON message_logs(sessionId);')
-  db.run('CREATE INDEX IF NOT EXISTS idx_message_logs_direction ON message_logs(direction);')
-  db.run('CREATE INDEX IF NOT EXISTS idx_message_logs_fromNumber ON message_logs(fromNumber);')
-  db.run('CREATE INDEX IF NOT EXISTS idx_message_logs_toNumber ON message_logs(toNumber);')
-  db.run('CREATE INDEX IF NOT EXISTS idx_message_logs_createdAt ON message_logs(createdAt);')
 })
 
 module.exports = {

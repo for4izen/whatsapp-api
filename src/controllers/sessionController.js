@@ -1,5 +1,6 @@
 const qr = require('qr-image')
 const { setupSession, deleteSession, reloadSession, validateSession, flushSessions, listAllSessions, sessions } = require('../sessions')
+const { getAllSessions, getSessionById, countSessionsByOwner, upsertSession, deleteSessionRecord } = require('../database/sessionManager')
 const { sendErrorResponse, waitForNestedObject } = require('../utils')
 
 /**
@@ -18,6 +19,25 @@ const startSession = async (req, res) => {
   // #swagger.description = 'Starts a session for the given session ID.'
   try {
     const sessionId = req.params.sessionId
+    const existingRecord = await getSessionById(sessionId)
+
+    // Controle de propriedade e limite de instâncias para usuários comuns
+    if (req.auth && req.auth.role === 'user') {
+      if (existingRecord && existingRecord.ownerKeyId !== req.auth.apiKeyId) {
+        return sendErrorResponse(res, 403, 'Esta instância pertence a outro usuário')
+      }
+      if (!existingRecord) {
+        const currentCount = await countSessionsByOwner(req.auth.apiKeyId)
+        if (currentCount >= req.auth.maxInstances) {
+          return sendErrorResponse(res, 403, `Limite de instâncias atingido (${req.auth.maxInstances})`)
+        }
+        await upsertSession(sessionId, { ownerKeyId: req.auth.apiKeyId })
+      }
+    } else if (req.auth && req.auth.role === 'admin' && req.body && req.body.ownerKeyId !== undefined) {
+      const ownerId = req.body.ownerKeyId ? parseInt(req.body.ownerKeyId, 10) : null
+      await upsertSession(sessionId, { ownerKeyId: ownerId })
+    }
+
     const setupSessionReturn = setupSession(sessionId)
     if (!setupSessionReturn.success) {
       /* #swagger.responses[422] = {
@@ -260,6 +280,7 @@ const terminateSession = async (req, res) => {
       return res.json(validation)
     }
     await deleteSession(sessionId, validation)
+    await deleteSessionRecord(sessionId)
     /* #swagger.responses[200] = {
       description: "Sessions terminated.",
       content: {
@@ -379,6 +400,12 @@ const listSessions = async (req, res) => {
   // #swagger.description = 'Lists all active in-memory and saved disk sessions.'
   try {
     const sessionList = await listAllSessions()
+    if (req.auth && req.auth.role === 'user') {
+      const owned = await getAllSessions(req.auth.apiKeyId)
+      const ownedIds = new Set(owned.map(s => s.sessionId))
+      const filtered = sessionList.filter(s => ownedIds.has(s.sessionId))
+      return res.json({ success: true, message: 'Sessions retrieved successfully', data: filtered })
+    }
     res.json({ success: true, message: 'Sessions retrieved successfully', data: sessionList })
   } catch (error) {
     console.error('listSessions ERROR', error)
@@ -387,41 +414,12 @@ const listSessions = async (req, res) => {
 }
 
 /**
- * Retorna as preferências da sessão (logs, etc.)
- */
-const getSessionSettingsHandler = async (req, res) => {
-  try {
-    const { getSessionSettings } = require('../database/messageLogger')
-    const settings = await getSessionSettings(req.params.sessionId)
-    res.json({ success: true, settings })
-  } catch (error) {
-    sendErrorResponse(res, 500, error.message)
-  }
-}
-
-/**
- * Atualiza preferências da sessão (ativar/desativar logs)
- */
-const updateSessionSettingsHandler = async (req, res) => {
-  try {
-    const { setSessionSettings } = require('../database/messageLogger')
-    const { logsEnabled } = req.body
-    const updated = await setSessionSettings(req.params.sessionId, {
-      logsEnabled: Boolean(logsEnabled)
-    })
-    res.json({ success: true, settings: updated })
-  } catch (error) {
-    sendErrorResponse(res, 500, error.message)
-  }
-}
-
-/**
  * Retorna todas as sessões cadastradas no SQLite (com nome, telefone, tag, webhook)
  */
 const listDatabaseSessionsHandler = async (req, res) => {
   try {
-    const { getAllSessions } = require('../database/sessionManager')
-    const list = await getAllSessions()
+    const ownerFilter = req.auth && req.auth.role === 'user' ? req.auth.apiKeyId : null
+    const list = await getAllSessions(ownerFilter)
     res.json({ success: true, data: list })
   } catch (error) {
     sendErrorResponse(res, 500, error.message)
@@ -433,7 +431,6 @@ const listDatabaseSessionsHandler = async (req, res) => {
  */
 const getSessionMetaHandler = async (req, res) => {
   try {
-    const { getSessionById } = require('../database/sessionManager')
     const data = await getSessionById(req.params.sessionId)
     res.json({ success: true, data })
   } catch (error) {
@@ -443,9 +440,12 @@ const getSessionMetaHandler = async (req, res) => {
 
 const updateSessionMetaHandler = async (req, res) => {
   try {
-    const { upsertSession } = require('../database/sessionManager')
-    const { name, phone, tag, webhook } = req.body
-    const updated = await upsertSession(req.params.sessionId, { name, phone, tag, webhook })
+    const { name, phone, tag, webhook, ownerKeyId } = req.body
+    const payload = { name, phone, tag, webhook }
+    if (req.auth && req.auth.role === 'admin' && ownerKeyId !== undefined) {
+      payload.ownerKeyId = ownerKeyId ? parseInt(ownerKeyId, 10) : null
+    }
+    const updated = await upsertSession(req.params.sessionId, payload)
     res.json({ success: true, data: updated })
   } catch (error) {
     sendErrorResponse(res, 500, error.message)
@@ -463,8 +463,6 @@ module.exports = {
   terminateSession,
   terminateInactiveSessions,
   terminateAllSessions,
-  getSessionSettingsHandler,
-  updateSessionSettingsHandler,
   getSessionMetaHandler,
   updateSessionMetaHandler
 }

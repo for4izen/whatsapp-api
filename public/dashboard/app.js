@@ -1,5 +1,6 @@
 // WhatsApp Session Manager Frontend Engine
 let currentApiKey = localStorage.getItem('wa_api_key') || ''
+let currentAuth = null
 let qrPollingInterval = null
 let currentQrSessionId = null
 
@@ -48,7 +49,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!currentApiKey) {
     promptForApiKey()
   } else {
-    loadSessions()
+    loadAuthInfo().then(() => loadSessions())
   }
 
   // Background Auto-Refresh every 12 seconds
@@ -63,17 +64,21 @@ let activeTab = 'sessions'
 function switchMainTab(tab) {
   activeTab = tab
   const btnSessions = document.getElementById('tabBtnSessions')
+  const btnKeys = document.getElementById('tabBtnKeys')
   const btnDocs = document.getElementById('tabBtnDocs')
 
   const viewSessions = document.getElementById('viewSessions')
   const viewInstanceFlow = document.getElementById('viewInstanceFlow')
+  const viewKeys = document.getElementById('viewKeys')
   const viewDocs = document.getElementById('viewDocs')
 
   if (btnSessions) btnSessions.classList.remove('active')
+  if (btnKeys) btnKeys.classList.remove('active')
   if (btnDocs) btnDocs.classList.remove('active')
 
   if (viewSessions) viewSessions.classList.add('hidden')
   if (viewInstanceFlow) viewInstanceFlow.classList.add('hidden')
+  if (viewKeys) viewKeys.classList.add('hidden')
   if (viewDocs) viewDocs.classList.add('hidden')
 
   if (tab === 'sessions') {
@@ -82,6 +87,10 @@ function switchMainTab(tab) {
     loadSessions()
   } else if (tab === 'instance-flow') {
     if (viewInstanceFlow) viewInstanceFlow.classList.remove('hidden')
+  } else if (tab === 'keys') {
+    if (btnKeys) btnKeys.classList.add('active')
+    if (viewKeys) viewKeys.classList.remove('hidden')
+    loadApiKeys()
   } else if (tab === 'docs') {
     if (btnDocs) btnDocs.classList.add('active')
     if (viewDocs) viewDocs.classList.remove('hidden')
@@ -120,7 +129,162 @@ function saveApiKey() {
   currentApiKey = val
   localStorage.setItem('wa_api_key', val)
   showToast('Chave de API salva!')
-  loadSessions()
+  loadAuthInfo().then(() => loadSessions())
+}
+
+async function loadAuthInfo() {
+  try {
+    const res = await apiRequest('/auth/me')
+    const json = await res.json()
+    if (res.ok && json.success) {
+      currentAuth = json.auth
+      const isAdmin = currentAuth && currentAuth.role === 'admin'
+      const tabBtnKeys = document.getElementById('tabBtnKeys')
+      const cleanInactiveBtn = document.getElementById('cleanInactiveBtn')
+      if (tabBtnKeys) tabBtnKeys.classList.toggle('hidden', !isAdmin)
+      if (cleanInactiveBtn) cleanInactiveBtn.classList.toggle('hidden', !isAdmin)
+      if (!isAdmin && activeTab === 'keys') {
+        switchMainTab('sessions')
+      }
+    }
+  } catch (_) {
+    currentAuth = null
+  }
+}
+
+async function loadApiKeys() {
+  const tbody = document.getElementById('apiKeysTableBody')
+  if (!tbody) return
+  try {
+    const res = await apiRequest('/admin/keys')
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem; text-align:center; color:#f87171;">Sem permissão ou erro ao carregar chaves.</td></tr>'
+      return
+    }
+    const keys = json.data || []
+    if (keys.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem; text-align:center; color:var(--text-muted);">Nenhuma API Key de usuário cadastrada ainda.</td></tr>'
+      return
+    }
+    tbody.innerHTML = keys.map(k => {
+      const lastUsed = k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString('pt-BR') : 'Nunca'
+      return `
+        <tr style="border-bottom: 1px solid var(--border-color);">
+          <td style="padding: 0.65rem; font-weight: 600;">${escapeHtml(k.name)}</td>
+          <td style="padding: 0.65rem; color: var(--text-muted);">${escapeHtml(k.email)}</td>
+          <td style="padding: 0.65rem;"><code style="font-family:var(--font-mono); font-size:0.8rem;">${escapeHtml(k.keyPrefix)}</code></td>
+          <td style="padding: 0.65rem;">${k.instancesCount || 0} / ${k.maxInstances}</td>
+          <td style="padding: 0.65rem;">
+            <select onchange="changeApiKeyStatus(${k.id}, this.value)" style="padding:0.3rem 0.5rem; border-radius:6px; background:rgba(0,0,0,0.3); color:var(--text-primary); border:1px solid var(--border-color);">
+              <option value="ACTIVE" ${k.status === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+              <option value="SUSPENDED" ${k.status === 'SUSPENDED' ? 'selected' : ''}>SUSPENDED</option>
+              <option value="REVOKED" ${k.status === 'REVOKED' ? 'selected' : ''}>REVOKED</option>
+            </select>
+          </td>
+          <td style="padding: 0.65rem; font-size:0.8rem; color:var(--text-muted);">${lastUsed}</td>
+          <td style="padding: 0.65rem; text-align:right; white-space:nowrap;">
+            <button class="btn btn-secondary btn-sm" onclick="rotateApiKeyById(${k.id})" title="Gerar nova chave">🔄 Rotacionar</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteApiKeyById(${k.id}, '${escapeHtml(k.name)}')" title="Remover">🗑️</button>
+          </td>
+        </tr>
+      `
+    }).join('')
+  } catch (err) {
+    tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem; text-align:center; color:#f87171;">Erro ao carregar API Keys.</td></tr>'
+  }
+}
+
+async function createApiKeyFromForm() {
+  const name = document.getElementById('newKeyName').value.trim()
+  const email = document.getElementById('newKeyEmail').value.trim()
+  const maxInstances = parseInt(document.getElementById('newKeyMaxInstances').value, 10) || 1
+  try {
+    const res = await apiRequest('/admin/keys', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, maxInstances })
+    })
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      showToast(json.error || 'Erro ao criar API Key', 'error')
+      return
+    }
+    document.getElementById('createApiKeyForm').reset()
+    document.getElementById('newKeyMaxInstances').value = '1'
+    showGeneratedApiKey(json.data.apiKey)
+    showToast('API Key criada com sucesso!')
+    loadApiKeys()
+  } catch (err) {
+    showToast('Erro ao criar API Key', 'error')
+  }
+}
+
+function showGeneratedApiKey(plainKey) {
+  const banner = document.getElementById('generatedKeyBanner')
+  const valEl = document.getElementById('generatedKeyValue')
+  if (banner && valEl) {
+    valEl.textContent = plainKey
+    banner.classList.remove('hidden')
+  }
+}
+
+function copyGeneratedApiKey() {
+  const valEl = document.getElementById('generatedKeyValue')
+  if (!valEl || !valEl.textContent) return
+  navigator.clipboard.writeText(valEl.textContent).then(() => {
+    showToast('API Key copiada para a área de transferência!')
+  })
+}
+
+async function changeApiKeyStatus(id, status) {
+  try {
+    const res = await apiRequest(`/admin/keys/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status })
+    })
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      showToast(json.error || 'Erro ao atualizar status', 'error')
+      loadApiKeys()
+      return
+    }
+    showToast(`Status alterado para ${status}`)
+  } catch (_) {
+    showToast('Erro ao atualizar status', 'error')
+  }
+}
+
+async function rotateApiKeyById(id) {
+  if (!confirm('Rotacionar esta API Key? A chave anterior deixará de funcionar imediatamente.')) return
+  try {
+    const res = await apiRequest(`/admin/keys/${id}/rotate`, { method: 'POST' })
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      showToast(json.error || 'Erro ao rotacionar chave', 'error')
+      return
+    }
+    showGeneratedApiKey(json.data.apiKey)
+    showToast('Chave rotacionada com sucesso!')
+    loadApiKeys()
+  } catch (_) {
+    showToast('Erro ao rotacionar chave', 'error')
+  }
+}
+
+async function deleteApiKeyById(id, name) {
+  if (!confirm(`Remover permanentemente a API Key de "${name}"?`)) return
+  try {
+    const res = await apiRequest(`/admin/keys/${id}`, { method: 'DELETE' })
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      showToast(json.error || 'Erro ao remover chave', 'error')
+      return
+    }
+    showToast('API Key removida!')
+    loadApiKeys()
+  } catch (_) {
+    showToast('Erro ao remover chave', 'error')
+  }
 }
 
 function promptForApiKey() {

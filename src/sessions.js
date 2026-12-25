@@ -5,7 +5,6 @@ const sessions = new Map()
 const { baseWebhookURL, sessionFolderPath, maxAttachmentSize, setMessagesAsSeen, webVersion, webVersionCacheType, recoverSessions } = require('./config')
 const { triggerWebhook, waitForNestedObject, checkIfEventisEnabled } = require('./utils')
 const typebotManager = require('./typebotManager')
-const { logMessage, updateMessageAck } = require('./database/messageLogger')
 
 
 // Function to validate if the session is ready
@@ -21,8 +20,11 @@ const validateSession = async (sessionId) => {
 
     const client = sessions.get(sessionId)
     // wait until the client is created
-    await waitForNestedObject(client, 'pupPage')
-      .catch((err) => { return { success: false, state: null, message: err.message } })
+    try {
+      await waitForNestedObject(client, 'pupPage')
+    } catch (err) {
+      return { success: false, state: null, message: err.message }
+    }
 
     // Wait for client.pupPage to be evaluable
     let maxRetry = 0
@@ -74,7 +76,11 @@ const restoreSessions = () => {
       fs.mkdirSync(sessionFolderPath) // Create the session directory if it doesn't exist
     }
     // Read the contents of the folder
-    fs.readdir(sessionFolderPath, (_, files) => {
+    fs.readdir(sessionFolderPath, (err, files) => {
+      if (err || !Array.isArray(files)) {
+        if (err) console.error('Failed to read sessions folder:', err.message)
+        return
+      }
       // Iterate through the files in the parent folder
       for (const file of files) {
         // Use regular expression to extract the string from the folder name
@@ -199,76 +205,6 @@ const initializeEvents = (client, sessionId) => {
     }).catch(e => { })
   }
 
-  checkIfEventisEnabled('auth_failure')
-    .then(_ => {
-      client.on('auth_failure', (msg) => {
-        triggerWebhook(sessionWebhook, sessionId, 'status', { msg })
-      })
-    })
-
-  checkIfEventisEnabled('authenticated')
-    .then(_ => {
-      client.on('authenticated', () => {
-        triggerWebhook(sessionWebhook, sessionId, 'authenticated')
-      })
-    })
-
-  checkIfEventisEnabled('call')
-    .then(_ => {
-      client.on('call', async (call) => {
-        triggerWebhook(sessionWebhook, sessionId, 'call', { call })
-      })
-    })
-
-  checkIfEventisEnabled('change_state')
-    .then(_ => {
-      client.on('change_state', state => {
-        triggerWebhook(sessionWebhook, sessionId, 'change_state', { state })
-      })
-    })
-
-  checkIfEventisEnabled('disconnected')
-    .then(_ => {
-      client.on('disconnected', (reason) => {
-        triggerWebhook(sessionWebhook, sessionId, 'disconnected', { reason })
-      })
-    })
-
-  checkIfEventisEnabled('group_join')
-    .then(_ => {
-      client.on('group_join', (notification) => {
-        triggerWebhook(sessionWebhook, sessionId, 'group_join', { notification })
-      })
-    })
-
-  checkIfEventisEnabled('group_leave')
-    .then(_ => {
-      client.on('group_leave', (notification) => {
-        triggerWebhook(sessionWebhook, sessionId, 'group_leave', { notification })
-      })
-    })
-
-  checkIfEventisEnabled('group_update')
-    .then(_ => {
-      client.on('group_update', (notification) => {
-        triggerWebhook(sessionWebhook, sessionId, 'group_update', { notification })
-      })
-    })
-
-  checkIfEventisEnabled('loading_screen')
-    .then(_ => {
-      client.on('loading_screen', (percent, message) => {
-        triggerWebhook(sessionWebhook, sessionId, 'loading_screen', { percent, message })
-      })
-    })
-
-  checkIfEventisEnabled('media_uploaded')
-    .then(_ => {
-      client.on('media_uploaded', (message) => {
-        triggerWebhook(sessionWebhook, sessionId, 'media_uploaded', { message })
-      })
-    })
-
   checkIfEventisEnabled('message')
     .then(_ => {
       client.on('message', async (message) => {
@@ -286,9 +222,6 @@ const initializeEvents = (client, sessionId) => {
             // timeout/erro ao obter contato
           }
         }
-
-        // Gravar mensagem recebida no SQLite
-        logMessage(sessionId, message, 'IN')
 
         triggerWebhook(sessionWebhook, sessionId, 'message', { message })
 
@@ -418,8 +351,6 @@ const initializeEvents = (client, sessionId) => {
 
               if (messageMedia && messageMedia.data) {
                 console.log(`[MediaLog] ✅ Mídia baixada com sucesso! Mime: ${messageMedia.mimetype} | Tamanho Base64: ${messageMedia.data.length} caracteres`)
-                // Salva imediatamente no banco e disco com o buffer disponível
-                logMessage(sessionId, message, 'IN', messageMedia)
                 checkIfEventisEnabled('media').then(_ => {
                   console.log(`[MediaLog] Disparando webhook de mídia para ${sessionId}...`)
                   triggerWebhook(sessionWebhook, sessionId, 'media', { messageMedia, message })
@@ -455,139 +386,28 @@ const initializeEvents = (client, sessionId) => {
       })
     })
 
-  checkIfEventisEnabled('message_ack')
-    .then(_ => {
-      client.on('message_ack', async (message, ack) => {
-        // Atualizar status de entrega/leitura no SQLite
-        updateMessageAck(sessionId, message, ack)
-
-        triggerWebhook(sessionWebhook, sessionId, 'message_ack', { message, ack })
-        if (setMessagesAsSeen) {
-          try {
-            const chat = await message.getChat()
-            if (chat) await chat.sendSeen()
-          } catch (e) {
-            // Ignore sendSeen failure if chat is not evaluable
-          }
-        }
-      })
-    })
-
-  checkIfEventisEnabled('message_create')
-    .then(_ => {
-      client.on('message_create', async (message) => {
-        // Registrar mensagens enviadas pela própria conta/bot/api
-        if (message.fromMe) {
-          logMessage(sessionId, message, 'OUT')
-
-          if (message.hasMedia && typeof message.downloadMedia === 'function') {
-            message.downloadMedia()
-              .then(media => {
-                if (media) logMessage(sessionId, message, 'OUT', media)
-              })
-              .catch(() => {})
-          }
-        }
-
-        triggerWebhook(sessionWebhook, sessionId, 'message_create', { message })
-        if (setMessagesAsSeen) {
-          try {
-            const chat = await message.getChat()
-            if (chat) await chat.sendSeen()
-          } catch (e) {
-            // Ignore sendSeen failure if chat is not evaluable
-          }
-        }
-      })
-    })
-
-  checkIfEventisEnabled('message_reaction')
-    .then(_ => {
-      client.on('message_reaction', (reaction) => {
-        triggerWebhook(sessionWebhook, sessionId, 'message_reaction', { reaction })
-      })
-    })
-
-  checkIfEventisEnabled('message_edit')
-    .then(_ => {
-      client.on('message_edit', (message, newBody, prevBody) => {
-        triggerWebhook(sessionWebhook, sessionId, 'message_edit', { message, newBody, prevBody })
-      })
-    })
-
-  checkIfEventisEnabled('message_ciphertext')
-    .then(_ => {
-      client.on('message_ciphertext', (message) => {
-        triggerWebhook(sessionWebhook, sessionId, 'message_ciphertext', { message })
-      })
-    })
-
-  checkIfEventisEnabled('message_revoke_everyone')
-    .then(_ => {
-      // eslint-disable-next-line camelcase
-      client.on('message_revoke_everyone', async (message) => {
-        // eslint-disable-next-line camelcase
-        triggerWebhook(sessionWebhook, sessionId, 'message_revoke_everyone', { message })
-      })
-    })
-
-  checkIfEventisEnabled('message_revoke_me')
-    .then(_ => {
-      client.on('message_revoke_me', async (message) => {
-        triggerWebhook(sessionWebhook, sessionId, 'message_revoke_me', { message })
-      })
-    })
-
   client.on('qr', (qr) => {
-    // inject qr code into session
     client.qr = qr
-    checkIfEventisEnabled('qr')
-      .then(_ => {
-        triggerWebhook(sessionWebhook, sessionId, 'qr', { qr })
-      })
   })
 
-  checkIfEventisEnabled('ready')
-    .then(_ => {
-      client.on('ready', async () => {
-        try {
-          const { updateSessionStatus } = require('./database/sessionManager')
-          const myNumber = client.info?.wid?.user || ''
-          await updateSessionStatus(sessionId, 'CONNECTED', myNumber)
-        } catch (e) {
-          // ignore
-        }
-        triggerWebhook(sessionWebhook, sessionId, 'ready')
-      })
-    })
+  client.on('ready', async () => {
+    try {
+      const { updateSessionStatus } = require('./database/sessionManager')
+      const myNumber = client.info?.wid?.user || ''
+      await updateSessionStatus(sessionId, 'CONNECTED', myNumber)
+    } catch (e) {
+      // ignore
+    }
+  })
 
-  checkIfEventisEnabled('contact_changed')
-    .then(_ => {
-      client.on('contact_changed', async (message, oldId, newId, isContact) => {
-        triggerWebhook(sessionWebhook, sessionId, 'contact_changed', { message, oldId, newId, isContact })
-      })
-    })
-
-  checkIfEventisEnabled('chat_removed')
-    .then(_ => {
-      client.on('chat_removed', async (chat) => {
-        triggerWebhook(sessionWebhook, sessionId, 'chat_removed', { chat })
-      })
-    })
-
-  checkIfEventisEnabled('chat_archived')
-    .then(_ => {
-      client.on('chat_archived', async (chat, currState, prevState) => {
-        triggerWebhook(sessionWebhook, sessionId, 'chat_archived', { chat, currState, prevState })
-      })
-    })
-
-  checkIfEventisEnabled('unread_count')
-    .then(_ => {
-      client.on('unread_count', async (chat) => {
-        triggerWebhook(sessionWebhook, sessionId, 'unread_count', { chat })
-      })
-    })
+  client.on('disconnected', async () => {
+    try {
+      const { updateSessionStatus } = require('./database/sessionManager')
+      await updateSessionStatus(sessionId, 'DISCONNECTED')
+    } catch (e) {
+      // ignore
+    }
+  })
 }
 
 // Function to delete client session folder

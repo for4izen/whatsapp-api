@@ -2,10 +2,11 @@ const express = require('express')
 const routes = express.Router()
 const swaggerUi = require('swagger-ui-express')
 const swaggerDocument = require('../swagger.json')
-const { enableLocalCallbackExample, enableSwaggerEndpoint } = require('./config')
+const { enableSwaggerEndpoint } = require('./config')
 
 const middleware = require('./middleware')
 const healthController = require('./controllers/healthController')
+const apiKeyController = require('./controllers/apiKeyController')
 const sessionController = require('./controllers/sessionController')
 const clientController = require('./controllers/clientController')
 const chatController = require('./controllers/chatController')
@@ -13,19 +14,31 @@ const groupChatController = require('./controllers/groupChatController')
 const messageController = require('./controllers/messageController')
 const contactController = require('./controllers/contactController')
 const typebotController = require('./controllers/typebotController')
+
 /**
  * ================
- * HEALTH ENDPOINTS
+ * HEALTH & AUTH ENDPOINTS
  * ================
  */
-
-// API endpoint to check if server is alive
 routes.get('/ping', healthController.ping)
-// API basic callback
-if (enableLocalCallbackExample) {
-  routes.post('/localCallbackExample', [middleware.apikey, middleware.rateLimiter], healthController.localCallbackExample)
-}
+routes.get('/auth/me', [middleware.rateLimiter, middleware.apikey], apiKeyController.getAuthMe)
 
+/**
+ * ================
+ * ADMIN API KEYS ENDPOINTS
+ * ================
+ */
+const adminKeysRouter = express.Router()
+adminKeysRouter.use(middleware.rateLimiter)
+adminKeysRouter.use(middleware.apikey)
+adminKeysRouter.use(middleware.requireAdmin)
+routes.use('/admin/keys', adminKeysRouter)
+
+adminKeysRouter.get('/', apiKeyController.listKeysHandler)
+adminKeysRouter.post('/', apiKeyController.createKeyHandler)
+adminKeysRouter.patch('/:id', apiKeyController.updateKeyHandler)
+adminKeysRouter.post('/:id/rotate', apiKeyController.rotateKeyHandler)
+adminKeysRouter.delete('/:id', apiKeyController.deleteKeyHandler)
 
 /**
  * ================
@@ -33,20 +46,17 @@ if (enableLocalCallbackExample) {
  * ================
  */
 const typebotRouter = express.Router()
+typebotRouter.use(middleware.rateLimiter)
 typebotRouter.use(middleware.apikey)
 routes.use('/typebot', typebotRouter)
 
 typebotRouter.get('/templates/list', typebotController.getTemplates)
-typebotRouter.post('/:sessionId/apply-template', typebotController.applyTemplate)
-typebotRouter.get('/:sessionId', typebotController.getFlow)
-typebotRouter.post('/:sessionId', typebotController.saveFlow)
-typebotRouter.post('/:sessionId/reset-state', typebotController.resetStates)
-typebotRouter.post('/:sessionId/simulate', typebotController.simulate)
-typebotRouter.post('/:sessionId/clone', typebotController.cloneFlow)
-
-
-
-
+typebotRouter.post('/:sessionId/apply-template', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.applyTemplate)
+typebotRouter.get('/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.getFlow)
+typebotRouter.post('/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.saveFlow)
+typebotRouter.post('/:sessionId/reset-state', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.resetStates)
+typebotRouter.post('/:sessionId/simulate', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.simulate)
+typebotRouter.post('/:sessionId/clone', [middleware.sessionNameValidation, middleware.sessionOwnership], typebotController.cloneFlow)
 
 /**
  * ================
@@ -54,94 +64,84 @@ typebotRouter.post('/:sessionId/clone', typebotController.cloneFlow)
  * ================
  */
 const sessionRouter = express.Router()
+sessionRouter.use(middleware.rateLimiter)
 sessionRouter.use(middleware.apikey)
 sessionRouter.use(middleware.sessionSwagger)
 routes.use('/session', sessionRouter)
 
-// List all sessions (memory + disk)
+// List all sessions (filtered by owner for non-admin users)
 sessionRouter.get('/list', sessionController.listSessions)
-
-// Start session (Standard POST + Legacy GET)
-sessionRouter.post('/start/:sessionId', middleware.sessionNameValidation, sessionController.startSession)
-sessionRouter.get('/start/:sessionId', middleware.sessionNameValidation, sessionController.startSession)
-
-// Status & QR Codes (GET)
-sessionRouter.get('/status/:sessionId', middleware.sessionNameValidation, sessionController.statusSession)
-sessionRouter.get('/qr/:sessionId', middleware.sessionNameValidation, sessionController.sessionQrCode)
-sessionRouter.get('/qr/:sessionId/image', middleware.sessionNameValidation, sessionController.sessionQrCodeImage)
-
-// Restart session (Standard POST + Legacy GET)
-sessionRouter.post('/restart/:sessionId', middleware.sessionNameValidation, sessionController.restartSession)
-sessionRouter.get('/restart/:sessionId', middleware.sessionNameValidation, sessionController.restartSession)
-
-// Terminate single session (Standard POST + Legacy GET)
-sessionRouter.post('/terminate/:sessionId', middleware.sessionNameValidation, sessionController.terminateSession)
-sessionRouter.get('/terminate/:sessionId', middleware.sessionNameValidation, sessionController.terminateSession)
-
-// Terminate inactive sessions (Standard POST + Legacy GET)
-sessionRouter.post('/terminateInactive', sessionController.terminateInactiveSessions)
-sessionRouter.get('/terminateInactive', sessionController.terminateInactiveSessions)
-
-// Terminate all sessions (Standard POST + Legacy GET)
-sessionRouter.post('/terminateAll', sessionController.terminateAllSessions)
-sessionRouter.get('/terminateAll', sessionController.terminateAllSessions)
-
-// Configurações da sessão (Ativar/Desativar logs da instância)
-sessionRouter.get('/settings/:sessionId', middleware.sessionNameValidation, sessionController.getSessionSettingsHandler)
-sessionRouter.post('/settings/:sessionId', middleware.sessionNameValidation, sessionController.updateSessionSettingsHandler)
-
-// Metadados da instância (nome, telefone, tag, webhook por sessão)
 sessionRouter.get('/database/list', sessionController.listDatabaseSessionsHandler)
-sessionRouter.get('/metadata/:sessionId', middleware.sessionNameValidation, sessionController.getSessionMetaHandler)
-sessionRouter.post('/metadata/:sessionId', middleware.sessionNameValidation, sessionController.updateSessionMetaHandler)
+
+// Start session
+sessionRouter.post('/start/:sessionId', middleware.sessionNameValidation, sessionController.startSession)
+
+// Status & QR Codes
+sessionRouter.get('/status/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.statusSession)
+sessionRouter.get('/qr/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.sessionQrCode)
+sessionRouter.get('/qr/:sessionId/image', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.sessionQrCodeImage)
+
+// Restart & Terminate single session
+sessionRouter.post('/restart/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.restartSession)
+sessionRouter.post('/terminate/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.terminateSession)
+
+// Global terminate actions (Admin only)
+sessionRouter.post('/terminateInactive', middleware.requireAdmin, sessionController.terminateInactiveSessions)
+sessionRouter.post('/terminateAll', middleware.requireAdmin, sessionController.terminateAllSessions)
+
+// Session metadata (name, phone, tag, webhook)
+sessionRouter.get('/metadata/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.getSessionMetaHandler)
+sessionRouter.post('/metadata/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.updateSessionMetaHandler)
 
 /**
  * ================
  * CLIENT ENDPOINTS
  * ================
  */
-
 const clientRouter = express.Router()
+clientRouter.use(middleware.rateLimiter)
 clientRouter.use(middleware.apikey)
 clientRouter.use(middleware.clientSwagger)
 routes.use('/client', clientRouter)
 
-clientRouter.get('/getClassInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getClassInfo)
-clientRouter.post('/acceptInvite/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.acceptInvite)
-clientRouter.post('/archiveChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.archiveChat)
-clientRouter.post('/createGroup/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.createGroup)
-clientRouter.post('/getBlockedContacts/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getBlockedContacts)
-clientRouter.post('/getChatById/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getChatById)
-clientRouter.post('/getChatLabels/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getChatLabels)
-clientRouter.get('/getChats/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getChats)
-clientRouter.post('/getChatsByLabelId/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getChatsByLabelId)
-clientRouter.post('/getCommonGroups/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getCommonGroups)
-clientRouter.post('/getContactById/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getContactById)
-clientRouter.get('/getContacts/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getContacts)
-clientRouter.post('/getInviteInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getInviteInfo)
-clientRouter.post('/getLabelById/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getLabelById)
-clientRouter.post('/getLabels/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getLabels)
-clientRouter.post('/addOrRemoveLabels/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.addOrRemoveLabels)
-clientRouter.post('/getNumberId/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getNumberId)
-clientRouter.post('/isRegisteredUser/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.isRegisteredUser)
-clientRouter.post('/getProfilePicUrl/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getProfilePictureUrl)
-clientRouter.get('/getState/:sessionId', [middleware.sessionNameValidation], clientController.getState)
-clientRouter.post('/markChatUnread/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.markChatUnread)
-clientRouter.post('/muteChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.muteChat)
-clientRouter.post('/pinChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.pinChat)
-clientRouter.post('/searchMessages/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.searchMessages)
-clientRouter.post('/sendMessage/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.sendMessage)
-clientRouter.post('/sendPresenceAvailable/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.sendPresenceAvailable)
-clientRouter.post('/sendPresenceUnavailable/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.sendPresenceUnavailable)
-clientRouter.post('/sendSeen/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.sendSeen)
-clientRouter.post('/setDisplayName/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.setDisplayName)
-clientRouter.post('/setProfilePicture/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.setProfilePicture)
-clientRouter.post('/setStatus/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.setStatus)
-clientRouter.post('/unarchiveChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.unarchiveChat)
-clientRouter.post('/unmuteChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.unmuteChat)
-clientRouter.post('/unpinChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.unpinChat)
-clientRouter.get('/getWWebVersion/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getWWebVersion)
-clientRouter.get('/getChannels/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], clientController.getChannels)
+const sessionGuard = [middleware.sessionNameValidation, middleware.sessionOwnership, middleware.sessionValidation]
+
+clientRouter.get('/getClassInfo/:sessionId', sessionGuard, clientController.getClassInfo)
+clientRouter.post('/acceptInvite/:sessionId', sessionGuard, clientController.acceptInvite)
+clientRouter.post('/archiveChat/:sessionId', sessionGuard, clientController.archiveChat)
+clientRouter.post('/createGroup/:sessionId', sessionGuard, clientController.createGroup)
+clientRouter.post('/getBlockedContacts/:sessionId', sessionGuard, clientController.getBlockedContacts)
+clientRouter.post('/getChatById/:sessionId', sessionGuard, clientController.getChatById)
+clientRouter.post('/getChatLabels/:sessionId', sessionGuard, clientController.getChatLabels)
+clientRouter.get('/getChats/:sessionId', sessionGuard, clientController.getChats)
+clientRouter.post('/getChatsByLabelId/:sessionId', sessionGuard, clientController.getChatsByLabelId)
+clientRouter.post('/getCommonGroups/:sessionId', sessionGuard, clientController.getCommonGroups)
+clientRouter.post('/getContactById/:sessionId', sessionGuard, clientController.getContactById)
+clientRouter.get('/getContacts/:sessionId', sessionGuard, clientController.getContacts)
+clientRouter.post('/getInviteInfo/:sessionId', sessionGuard, clientController.getInviteInfo)
+clientRouter.post('/getLabelById/:sessionId', sessionGuard, clientController.getLabelById)
+clientRouter.post('/getLabels/:sessionId', sessionGuard, clientController.getLabels)
+clientRouter.post('/addOrRemoveLabels/:sessionId', sessionGuard, clientController.addOrRemoveLabels)
+clientRouter.post('/getNumberId/:sessionId', sessionGuard, clientController.getNumberId)
+clientRouter.post('/isRegisteredUser/:sessionId', sessionGuard, clientController.isRegisteredUser)
+clientRouter.post('/getProfilePicUrl/:sessionId', sessionGuard, clientController.getProfilePictureUrl)
+clientRouter.get('/getState/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], clientController.getState)
+clientRouter.post('/markChatUnread/:sessionId', sessionGuard, clientController.markChatUnread)
+clientRouter.post('/muteChat/:sessionId', sessionGuard, clientController.muteChat)
+clientRouter.post('/pinChat/:sessionId', sessionGuard, clientController.pinChat)
+clientRouter.post('/searchMessages/:sessionId', sessionGuard, clientController.searchMessages)
+clientRouter.post('/sendMessage/:sessionId', sessionGuard, clientController.sendMessage)
+clientRouter.post('/sendPresenceAvailable/:sessionId', sessionGuard, clientController.sendPresenceAvailable)
+clientRouter.post('/sendPresenceUnavailable/:sessionId', sessionGuard, clientController.sendPresenceUnavailable)
+clientRouter.post('/sendSeen/:sessionId', sessionGuard, clientController.sendSeen)
+clientRouter.post('/setDisplayName/:sessionId', sessionGuard, clientController.setDisplayName)
+clientRouter.post('/setProfilePicture/:sessionId', sessionGuard, clientController.setProfilePicture)
+clientRouter.post('/setStatus/:sessionId', sessionGuard, clientController.setStatus)
+clientRouter.post('/unarchiveChat/:sessionId', sessionGuard, clientController.unarchiveChat)
+clientRouter.post('/unmuteChat/:sessionId', sessionGuard, clientController.unmuteChat)
+clientRouter.post('/unpinChat/:sessionId', sessionGuard, clientController.unpinChat)
+clientRouter.get('/getWWebVersion/:sessionId', sessionGuard, clientController.getWWebVersion)
+clientRouter.get('/getChannels/:sessionId', sessionGuard, clientController.getChannels)
 
 /**
  * ================
@@ -149,19 +149,20 @@ clientRouter.get('/getChannels/:sessionId', [middleware.sessionNameValidation, m
  * ================
  */
 const chatRouter = express.Router()
+chatRouter.use(middleware.rateLimiter)
 chatRouter.use(middleware.apikey)
 chatRouter.use(middleware.chatSwagger)
 routes.use('/chat', chatRouter)
 
-chatRouter.post('/getClassInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.getClassInfo)
-chatRouter.post('/clearMessages/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.clearMessages)
-chatRouter.post('/clearState/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.clearState)
-chatRouter.post('/delete/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.deleteChat)
-chatRouter.post('/fetchMessages/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.fetchMessages)
-chatRouter.post('/getContact/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.getContact)
-chatRouter.post('/sendStateRecording/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.sendStateRecording)
-chatRouter.post('/sendStateTyping/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.sendStateTyping)
-chatRouter.post('/getPinnedMessages/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], chatController.getPinnedMessages)
+chatRouter.post('/getClassInfo/:sessionId', sessionGuard, chatController.getClassInfo)
+chatRouter.post('/clearMessages/:sessionId', sessionGuard, chatController.clearMessages)
+chatRouter.post('/clearState/:sessionId', sessionGuard, chatController.clearState)
+chatRouter.post('/delete/:sessionId', sessionGuard, chatController.deleteChat)
+chatRouter.post('/fetchMessages/:sessionId', sessionGuard, chatController.fetchMessages)
+chatRouter.post('/getContact/:sessionId', sessionGuard, chatController.getContact)
+chatRouter.post('/sendStateRecording/:sessionId', sessionGuard, chatController.sendStateRecording)
+chatRouter.post('/sendStateTyping/:sessionId', sessionGuard, chatController.sendStateTyping)
+chatRouter.post('/getPinnedMessages/:sessionId', sessionGuard, chatController.getPinnedMessages)
 
 /**
  * ================
@@ -169,27 +170,28 @@ chatRouter.post('/getPinnedMessages/:sessionId', [middleware.sessionNameValidati
  * ================
  */
 const groupChatRouter = express.Router()
+groupChatRouter.use(middleware.rateLimiter)
 groupChatRouter.use(middleware.apikey)
 groupChatRouter.use(middleware.groupChatSwagger)
 routes.use('/groupChat', groupChatRouter)
 
-groupChatRouter.post('/getClassInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.getClassInfo)
-groupChatRouter.post('/addParticipants/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.addParticipants)
-groupChatRouter.post('/demoteParticipants/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.demoteParticipants)
-groupChatRouter.post('/getInviteCode/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.getInviteCode)
-groupChatRouter.post('/leave/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.leave)
-groupChatRouter.post('/promoteParticipants/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.promoteParticipants)
-groupChatRouter.post('/removeParticipants/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.removeParticipants)
-groupChatRouter.post('/revokeInvite/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.revokeInvite)
-groupChatRouter.post('/setDescription/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.setDescription)
-groupChatRouter.post('/setInfoAdminsOnly/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.setInfoAdminsOnly)
-groupChatRouter.post('/setMessagesAdminsOnly/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.setMessagesAdminsOnly)
-groupChatRouter.post('/setSubject/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.setSubject)
-groupChatRouter.post('/setPicture/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.setPicture)
-groupChatRouter.post('/deletePicture/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.deletePicture)
-groupChatRouter.post('/getMembershipRequests/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.getMembershipRequests)
-groupChatRouter.post('/approveMembershipRequests/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.approveMembershipRequests)
-groupChatRouter.post('/rejectMembershipRequests/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], groupChatController.rejectMembershipRequests)
+groupChatRouter.post('/getClassInfo/:sessionId', sessionGuard, groupChatController.getClassInfo)
+groupChatRouter.post('/addParticipants/:sessionId', sessionGuard, groupChatController.addParticipants)
+groupChatRouter.post('/demoteParticipants/:sessionId', sessionGuard, groupChatController.demoteParticipants)
+groupChatRouter.post('/getInviteCode/:sessionId', sessionGuard, groupChatController.getInviteCode)
+groupChatRouter.post('/leave/:sessionId', sessionGuard, groupChatController.leave)
+groupChatRouter.post('/promoteParticipants/:sessionId', sessionGuard, groupChatController.promoteParticipants)
+groupChatRouter.post('/removeParticipants/:sessionId', sessionGuard, groupChatController.removeParticipants)
+groupChatRouter.post('/revokeInvite/:sessionId', sessionGuard, groupChatController.revokeInvite)
+groupChatRouter.post('/setDescription/:sessionId', sessionGuard, groupChatController.setDescription)
+groupChatRouter.post('/setInfoAdminsOnly/:sessionId', sessionGuard, groupChatController.setInfoAdminsOnly)
+groupChatRouter.post('/setMessagesAdminsOnly/:sessionId', sessionGuard, groupChatController.setMessagesAdminsOnly)
+groupChatRouter.post('/setSubject/:sessionId', sessionGuard, groupChatController.setSubject)
+groupChatRouter.post('/setPicture/:sessionId', sessionGuard, groupChatController.setPicture)
+groupChatRouter.post('/deletePicture/:sessionId', sessionGuard, groupChatController.deletePicture)
+groupChatRouter.post('/getMembershipRequests/:sessionId', sessionGuard, groupChatController.getMembershipRequests)
+groupChatRouter.post('/approveMembershipRequests/:sessionId', sessionGuard, groupChatController.approveMembershipRequests)
+groupChatRouter.post('/rejectMembershipRequests/:sessionId', sessionGuard, groupChatController.rejectMembershipRequests)
 
 /**
  * ================
@@ -197,27 +199,27 @@ groupChatRouter.post('/rejectMembershipRequests/:sessionId', [middleware.session
  * ================
  */
 const messageRouter = express.Router()
+messageRouter.use(middleware.rateLimiter)
 messageRouter.use(middleware.apikey)
 messageRouter.use(middleware.messageSwagger)
 routes.use('/message', messageRouter)
 
-messageRouter.post('/getClassInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getClassInfo)
-messageRouter.post('/delete/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.deleteMessage)
-messageRouter.post('/downloadMedia/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.downloadMedia)
-messageRouter.post('/forward/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.forward)
-messageRouter.post('/getInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getInfo)
-messageRouter.post('/getMentions/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getMentions)
-messageRouter.post('/getOrder/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getOrder)
-messageRouter.post('/getPayment/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getPayment)
-messageRouter.post('/getQuotedMessage/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.getQuotedMessage)
-messageRouter.post('/react/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.react)
-messageRouter.post('/reply/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.reply)
-messageRouter.post('/star/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.star)
-messageRouter.post('/unstar/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.unstar)
-messageRouter.post('/edit/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.edit)
-messageRouter.post('/pin/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.pin)
-messageRouter.post('/unpin/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], messageController.unpin)
-messageRouter.get('/logs/:sessionId', [middleware.sessionNameValidation], messageController.getLogs)
+messageRouter.post('/getClassInfo/:sessionId', sessionGuard, messageController.getClassInfo)
+messageRouter.post('/delete/:sessionId', sessionGuard, messageController.deleteMessage)
+messageRouter.post('/downloadMedia/:sessionId', sessionGuard, messageController.downloadMedia)
+messageRouter.post('/forward/:sessionId', sessionGuard, messageController.forward)
+messageRouter.post('/getInfo/:sessionId', sessionGuard, messageController.getInfo)
+messageRouter.post('/getMentions/:sessionId', sessionGuard, messageController.getMentions)
+messageRouter.post('/getOrder/:sessionId', sessionGuard, messageController.getOrder)
+messageRouter.post('/getPayment/:sessionId', sessionGuard, messageController.getPayment)
+messageRouter.post('/getQuotedMessage/:sessionId', sessionGuard, messageController.getQuotedMessage)
+messageRouter.post('/react/:sessionId', sessionGuard, messageController.react)
+messageRouter.post('/reply/:sessionId', sessionGuard, messageController.reply)
+messageRouter.post('/star/:sessionId', sessionGuard, messageController.star)
+messageRouter.post('/unstar/:sessionId', sessionGuard, messageController.unstar)
+messageRouter.post('/edit/:sessionId', sessionGuard, messageController.edit)
+messageRouter.post('/pin/:sessionId', sessionGuard, messageController.pin)
+messageRouter.post('/unpin/:sessionId', sessionGuard, messageController.unpin)
 
 /**
  * ================
@@ -225,18 +227,20 @@ messageRouter.get('/logs/:sessionId', [middleware.sessionNameValidation], messag
  * ================
  */
 const contactRouter = express.Router()
+contactRouter.use(middleware.rateLimiter)
 contactRouter.use(middleware.apikey)
 contactRouter.use(middleware.contactSwagger)
 routes.use('/contact', contactRouter)
 
-contactRouter.post('/getClassInfo/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getClassInfo)
-contactRouter.post('/block/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.block)
-contactRouter.post('/getAbout/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getAbout)
-contactRouter.post('/getChat/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getChat)
-contactRouter.post('/unblock/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.unblock)
-contactRouter.post('/getFormattedNumber/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getFormattedNumber)
-contactRouter.post('/getCountryCode/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getCountryCode)
-contactRouter.post('/getProfilePicUrl/:sessionId', [middleware.sessionNameValidation, middleware.sessionValidation], contactController.getProfilePicUrl)
+contactRouter.post('/getClassInfo/:sessionId', sessionGuard, contactController.getClassInfo)
+contactRouter.post('/block/:sessionId', sessionGuard, contactController.block)
+contactRouter.post('/getAbout/:sessionId', sessionGuard, contactController.getAbout)
+contactRouter.post('/getChat/:sessionId', sessionGuard, contactController.getChat)
+contactRouter.post('/unblock/:sessionId', sessionGuard, contactController.unblock)
+contactRouter.post('/getFormattedNumber/:sessionId', sessionGuard, contactController.getFormattedNumber)
+contactRouter.post('/getCountryCode/:sessionId', sessionGuard, contactController.getCountryCode)
+contactRouter.post('/getProfilePicUrl/:sessionId', sessionGuard, contactController.getProfilePicUrl)
+
 /**
  * ================
  * SWAGGER ENDPOINTS

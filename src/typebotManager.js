@@ -8,6 +8,7 @@ class TypebotManager {
     this.reminderTimers = {} // { `${sessionId}:${chatId}`: timeoutHandle }
     this.processedMessageIds = new Set() // Previne processar a mesma mensagem duas vezes
     this.chatLocks = new Set() // Previne concorrência se chegarem mensagens simultâneas do mesmo chat
+    this.dirtyStateKeys = new Set() // Persiste apenas estados alterados
     this.stateSaveTimer = null
     this.initStorage()
   }
@@ -62,23 +63,35 @@ class TypebotManager {
     }
   }
 
-  saveUserStates() {
+  saveUserStates(stateKey = null) {
+    if (stateKey) {
+      this.dirtyStateKeys.add(stateKey)
+    }
     if (this.stateSaveTimer) {
       clearTimeout(this.stateSaveTimer)
     }
-    // Debounce de 300ms para persistir em lote sem concorrência
+    // Debounce de 300ms para persistir apenas os estados alterados
     this.stateSaveTimer = setTimeout(async () => {
+      const keysToSave = stateKey || this.dirtyStateKeys.size > 0
+        ? Array.from(this.dirtyStateKeys)
+        : Object.keys(this.userStates)
+      this.dirtyStateKeys.clear()
+
       try {
         const now = new Date().toISOString()
-        for (const [key, state] of Object.entries(this.userStates)) {
-          const [sessionId, chatId] = key.split(':')
+        for (const key of keysToSave) {
+          const state = this.userStates[key]
+          if (!state) continue
+          const sepIdx = key.indexOf(':')
+          const sessionId = sepIdx !== -1 ? key.slice(0, sepIdx) : 'default'
+          const chatId = sepIdx !== -1 ? key.slice(sepIdx + 1) : key
           await run(`
             INSERT INTO user_states (stateKey, sessionId, chatId, stateData, updatedAt)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(stateKey) DO UPDATE SET
               stateData = excluded.stateData,
               updatedAt = excluded.updatedAt
-          `, [key, sessionId || 'default', chatId || key, JSON.stringify(state), now])
+          `, [key, sessionId, chatId, JSON.stringify(state), now])
         }
       } catch (err) {
         console.error('[TypebotManager] Erro ao persistir user_states no SQLite:', err.message)
@@ -603,13 +616,21 @@ class TypebotManager {
       const stateKey = `${sessionId}:${chatId}`
       this.clearReminder(stateKey)
       delete this.userStates[stateKey]
+      this.dirtyStateKeys.delete(stateKey)
+      run('DELETE FROM user_states WHERE stateKey = ?', [stateKey]).catch(err => {
+        console.error(`[TypebotManager] Erro ao limpar user_state ${stateKey} no SQLite:`, err.message)
+      })
     } else {
       for (const key of Object.keys(this.userStates)) {
         if (key.startsWith(`${sessionId}:`)) {
           this.clearReminder(key)
           delete this.userStates[key]
+          this.dirtyStateKeys.delete(key)
         }
       }
+      run('DELETE FROM user_states WHERE sessionId = ?', [sessionId]).catch(err => {
+        console.error(`[TypebotManager] Erro ao limpar user_states de ${sessionId} no SQLite:`, err.message)
+      })
     }
   }
 
@@ -765,7 +786,7 @@ class TypebotManager {
           isHandover: !!initialStep.isHandover,
           reminderSent: false
         }
-        this.saveUserStates()
+        this.saveUserStates(stateKey)
       } else {
         const currentStep = steps.find(s => s.id === userState.stepId) || initialStep
         const options = currentStep.options || []
@@ -783,13 +804,13 @@ class TypebotManager {
             isHandover: !!nextStep.isHandover,
             reminderSent: false
           }
-          this.saveUserStates()
+          this.saveUserStates(stateKey)
         } else {
           isInvalidOption = true
           nextStep = currentStep
           this.userStates[stateKey].lastInteraction = now
           this.userStates[stateKey].reminderSent = false
-          this.saveUserStates()
+          this.saveUserStates(stateKey)
         }
       }
 
@@ -816,8 +837,8 @@ class TypebotManager {
           await new Promise(res => setTimeout(res, typingDelay))
         }
 
-        // 2. Envio de Mídia / Imagem se houver mediaUrl na etapa
-        if (nextStep.mediaUrl && nextStep.mediaUrl.startsWith('http')) {
+        // 2. Envio de Mídia / Imagem se houver mediaUrl pública válida na etapa
+        if (this.isSafeMediaUrl(nextStep.mediaUrl)) {
           try {
             const media = await MessageMedia.fromUrl(nextStep.mediaUrl, { unsafeMime: true })
             await client.sendMessage(chatId, media, { caption: responseBody })
@@ -855,6 +876,30 @@ class TypebotManager {
     }
   }
 
+  isSafeMediaUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+      const host = parsed.hostname.toLowerCase()
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '0.0.0.0' ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+      ) {
+        return false
+      }
+      return true
+    } catch (_) {
+      return false
+    }
+  }
+
   incrementStats(sessionId, stepId, isHandover = false) {
     const flow = this.getFlow(sessionId)
     if (!flow.stats) {
@@ -868,7 +913,7 @@ class TypebotManager {
       flow.stats.stepHits = {}
     }
     flow.stats.stepHits[stepId] = (flow.stats.stepHits[stepId] || 0) + 1
-    this.saveFlows()
+    this.saveSessionFlow(sessionId)
   }
 
   // Simulador de Chat para o Dashboard testar sem celular

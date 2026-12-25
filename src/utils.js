@@ -28,7 +28,7 @@ const triggerWebhook = async (webhookURL, sessionId, dataType, data) => {
   console.log(`[Webhook] Evento: ${dataType} | Session: ${sessionId} | URL da Instância: ${targetUrl}`)
 
   console.log(`[Webhook] Enviando ${dataType} para ${targetUrl}...`)
-  axios.post(targetUrl, { dataType, data, sessionId }, { headers: { 'x-api-key': globalApiKey } })
+  axios.post(targetUrl, { dataType, data, sessionId }, { timeout: 10000 })
     .then(res => console.log(`[Webhook] Sucesso (${res.status}) enviado para ${targetUrl}`))
     .catch(error => console.error('[Webhook] Falha ao enviar:', sessionId, dataType, error.message))
 }

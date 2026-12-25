@@ -115,9 +115,6 @@ const downloadMedia = async (req, res) => {
       try {
         const messageMedia = await message.downloadMedia(everyone)
         if (messageMedia && messageMedia.data) {
-          // Salva no banco e disco
-          const { logMessage } = require('../database/messageLogger')
-          logMessage(req.params.sessionId, message, message.fromMe ? 'OUT' : 'IN', messageMedia)
           return res.json({ success: true, messageMedia })
         }
       } catch (e) {
@@ -256,9 +253,6 @@ const downloadMedia = async (req, res) => {
 
         if (directMedia) {
           if (directMedia.data && !directMedia.error) {
-            const { logMessage } = require('../database/messageLogger')
-            const mockMsg = { id: { _serialized: messageId }, from: chatId, to: '', type: 'image', hasMedia: true }
-            logMessage(req.params.sessionId, mockMsg, 'IN', directMedia)
             return res.json({ success: true, messageMedia: directMedia })
           }
           return res.json({ success: false, directMedia })
@@ -617,23 +611,6 @@ const unpin = async (req, res) => {
   }
 }
 
-const { getMessageLogs } = require('../database/messageLogger')
-
-/**
- * Consulta logs de mensagens salvas no SQLite
- */
-const getLogs = async (req, res) => {
-  try {
-    const { sessionId } = req.params
-    const { chatId, limit, offset } = req.query
-    const client = sessions.get(sessionId) || null
-    const logs = await getMessageLogs({ sessionId, chatId, limit, offset, client })
-    res.json({ success: true, count: logs.length, data: logs })
-  } catch (error) {
-    sendErrorResponse(res, 500, error.message)
-  }
-}
-
 module.exports = {
   getClassInfo,
   deleteMessage,
@@ -650,6 +627,5 @@ module.exports = {
   unstar,
   edit,
   pin,
-  unpin,
-  getLogs
+  unpin
 }

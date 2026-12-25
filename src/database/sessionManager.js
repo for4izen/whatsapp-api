@@ -1,10 +1,18 @@
 const { query, get, run } = require('./index')
 
 /**
- * Retorna todas as sessões salvas no SQLite
+ * Retorna todas as sessões salvas no SQLite (opcionalmente filtradas por ownerKeyId)
  */
-async function getAllSessions() {
-  return await query('SELECT * FROM sessions ORDER BY createdAt DESC')
+async function getAllSessions(ownerKeyId = null) {
+  if (ownerKeyId !== null && ownerKeyId !== undefined) {
+    return await query('SELECT * FROM sessions WHERE ownerKeyId = ? ORDER BY createdAt DESC', [ownerKeyId])
+  }
+  return await query(`
+    SELECT s.*, k.name AS ownerName, k.email AS ownerEmail
+    FROM sessions s
+    LEFT JOIN api_keys k ON k.id = s.ownerKeyId
+    ORDER BY s.createdAt DESC
+  `)
 }
 
 /**
@@ -16,9 +24,17 @@ async function getSessionById(sessionId) {
 }
 
 /**
- * Cria ou atualiza os metadados de uma sessão (nome, telefone, tag, webhook, status)
+ * Conta quantas sessões pertencem a uma API Key
  */
-async function upsertSession(sessionId, { name = null, phone = null, tag = null, webhook = null, status = null } = {}) {
+async function countSessionsByOwner(ownerKeyId) {
+  const row = await get('SELECT COUNT(*) AS total FROM sessions WHERE ownerKeyId = ?', [ownerKeyId])
+  return row ? row.total : 0
+}
+
+/**
+ * Cria ou atualiza os metadados de uma sessão (nome, telefone, tag, webhook, status, ownerKeyId)
+ */
+async function upsertSession(sessionId, { name = null, phone = null, tag = null, webhook = null, status = null, ownerKeyId = undefined } = {}) {
   if (!sessionId) return null
 
   const existing = await getSessionById(sessionId)
@@ -30,20 +46,20 @@ async function upsertSession(sessionId, { name = null, phone = null, tag = null,
     const updatedTag = tag !== null && tag !== undefined ? tag : existing.tag
     const updatedWebhook = webhook !== null && webhook !== undefined ? webhook : existing.webhook
     const updatedStatus = status !== null && status !== undefined ? status : existing.status
+    const updatedOwner = ownerKeyId !== undefined ? ownerKeyId : existing.ownerKeyId
 
     await run(`
       UPDATE sessions
-      SET name = ?, phone = ?, tag = ?, webhook = ?, status = ?, updatedAt = ?
+      SET name = ?, phone = ?, tag = ?, webhook = ?, status = ?, ownerKeyId = ?, updatedAt = ?
       WHERE sessionId = ?
-    `, [updatedName, updatedPhone, updatedTag, updatedWebhook, updatedStatus, now, sessionId])
+    `, [updatedName, updatedPhone, updatedTag, updatedWebhook, updatedStatus, updatedOwner, now, sessionId])
 
     return await getSessionById(sessionId)
   }
 
-  // Criação
   await run(`
-    INSERT INTO sessions (sessionId, name, phone, tag, webhook, status, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO sessions (sessionId, name, phone, tag, webhook, status, ownerKeyId, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
     sessionId,
     name || sessionId,
@@ -51,6 +67,7 @@ async function upsertSession(sessionId, { name = null, phone = null, tag = null,
     tag || null,
     webhook || null,
     status || 'DISCONNECTED',
+    ownerKeyId !== undefined ? ownerKeyId : null,
     now,
     now
   ])
@@ -65,7 +82,6 @@ async function updateSessionStatus(sessionId, status, phone = null) {
   if (!sessionId) return
   const now = new Date().toISOString()
 
-  // Se já existe registro
   const existing = await getSessionById(sessionId)
   if (existing) {
     const newPhone = phone || existing.phone
@@ -75,7 +91,6 @@ async function updateSessionStatus(sessionId, status, phone = null) {
       WHERE sessionId = ?
     `, [status, newPhone, now, sessionId])
   } else {
-    // Insere inicialmente
     await run(`
       INSERT INTO sessions (sessionId, name, phone, tag, webhook, status, createdAt, updatedAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -94,6 +109,7 @@ async function deleteSessionRecord(sessionId) {
 module.exports = {
   getAllSessions,
   getSessionById,
+  countSessionsByOwner,
   upsertSession,
   updateSessionStatus,
   deleteSessionRecord

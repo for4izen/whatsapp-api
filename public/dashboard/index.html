@@ -34,6 +34,12 @@
         </svg>
         <span>Instâncias</span>
       </button>
+      <button class="nav-tab-btn hidden" id="tabBtnKeys" onclick="switchMainTab('keys')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon">
+          <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
+        </svg>
+        <span>Usuários &amp; API Keys</span>
+      </button>
       <button class="nav-tab-btn" id="tabBtnDocs" onclick="switchMainTab('docs')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon">
           <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -529,6 +535,69 @@
         </div>
       </div>
 
+    </div>
+
+    <!-- ==========================================
+    <!-- VIEW: USUÁRIOS & API KEYS (ADMIN) -->
+    <div id="viewKeys" class="view-tab-content hidden">
+      <div class="section-toolbar">
+        <div>
+          <h2 class="section-title">Usuários &amp; API Keys</h2>
+          <p class="section-desc">Gerencie chaves individuais por usuário. Cada cliente vê e controla apenas as próprias instâncias.</p>
+        </div>
+        <div class="toolbar-actions">
+          <button class="btn btn-secondary btn-sm" onclick="loadApiKeys()">🔄 Atualizar Lista</button>
+        </div>
+      </div>
+
+      <!-- Formulário de Criação -->
+      <div class="card-box" style="margin-bottom: 1.5rem; padding: 1.25rem 1.5rem;">
+        <h3 style="margin: 0 0 1rem 0; font-size: 1rem;">Nova API Key de Usuário</h3>
+        <form id="createApiKeyForm" onsubmit="event.preventDefault(); createApiKeyFromForm();" style="display: grid; grid-template-columns: 1fr 1fr 140px auto; gap: 0.75rem; align-items: end;">
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Nome do Usuário</label>
+            <input type="text" id="newKeyName" placeholder="Ex: João Silva" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">E-mail</label>
+            <input type="email" id="newKeyEmail" placeholder="joao@empresa.com" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Máx. Instâncias</label>
+            <input type="number" id="newKeyMaxInstances" min="1" value="1" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <button type="submit" class="btn btn-primary">Gerar API Key</button>
+        </form>
+
+        <!-- Banner de chave recém-gerada (exibida uma única vez) -->
+        <div id="generatedKeyBanner" class="hidden" style="margin-top: 1rem; padding: 0.9rem 1rem; border-radius: 8px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+          <div>
+            <div style="font-size: 0.8rem; color: #4ade80; font-weight: 600; margin-bottom: 0.25rem;">⚠️ Copie esta API Key agora — por segurança ela não será exibida novamente:</div>
+            <code id="generatedKeyValue" style="font-family: var(--font-mono); font-size: 0.9rem; color: #fff; word-break: break-all;"></code>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="copyGeneratedApiKey()">📋 Copiar Chave</button>
+        </div>
+      </div>
+
+      <!-- Tabela de Chaves -->
+      <div class="card-box" style="padding: 1rem 1.25rem; overflow-x: auto;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
+          <thead>
+            <tr style="border-bottom: 1px solid var(--border-color); text-align: left; color: var(--text-muted);">
+              <th style="padding: 0.65rem;">Usuário</th>
+              <th style="padding: 0.65rem;">E-mail</th>
+              <th style="padding: 0.65rem;">Chave</th>
+              <th style="padding: 0.65rem;">Instâncias</th>
+              <th style="padding: 0.65rem;">Status</th>
+              <th style="padding: 0.65rem;">Último Uso</th>
+              <th style="padding: 0.65rem; text-align: right;">Ações</th>
+            </tr>
+          </thead>
+          <tbody id="apiKeysTableBody">
+            <tr><td colspan="7" style="padding: 1.5rem; text-align: center; color: var(--text-muted);">Carregando chaves...</td></tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- ==========================================

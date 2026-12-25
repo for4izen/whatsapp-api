@@ -131,24 +131,6 @@ const sendMessage = async (req, res) => {
     }
 
     res.json({ success: true, message: messageOut })
-
-    // Salvar mídia enviada no SQLite e disco imediatamente caso contenha anexo
-    if (messageOut) {
-      try {
-        const { logMessage } = require('../database/messageLogger')
-        let outMedia = null
-        if (contentType === 'MessageMedia' && content?.data) {
-          outMedia = content
-        } else if (contentType === 'string' && options?.media?.data) {
-          outMedia = options.media
-        }
-        if (outMedia) {
-          logMessage(req.params.sessionId, messageOut, 'OUT', outMedia)
-        }
-      } catch (logErr) {
-        // Ignora erro no logger
-      }
-    }
   } catch (error) {
     console.log(error)
     sendErrorResponse(res, 500, error.message)

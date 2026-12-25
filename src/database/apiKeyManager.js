@@ -15,7 +15,7 @@ function hashApiKey(plainKey) {
 
 function generateRawApiKey() {
   const token = crypto.randomBytes(24).toString('hex')
-  const plainKey = `wa_live_${token}`
+  const plainKey = `wa_eh_${token}`
   const keyHash = hashApiKey(plainKey)
   const keyPrefix = `${plainKey.slice(0, 14)}...`
   return { plainKey, keyHash, keyPrefix }

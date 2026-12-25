@@ -6,6 +6,9 @@ const {
   rotateApiKey,
   deleteApiKey
 } = require('../database/apiKeyManager')
+const { getAllSessions, upsertSession } = require('../database/sessionManager')
+const { query } = require('../database')
+const typebotManager = require('../typebotManager')
 const { sendErrorResponse } = require('../utils')
 
 const getAuthMe = async (req, res) => {
@@ -77,11 +80,87 @@ const deleteKeyHandler = async (req, res) => {
   }
 }
 
+const exportAdminBackupHandler = async (req, res) => {
+  try {
+    const [sessions, flowRows, apiKeys] = await Promise.all([
+      getAllSessions(),
+      query('SELECT sessionId, flowData, updatedAt FROM typebot_flows'),
+      listApiKeys()
+    ])
+
+    const flows = {}
+    for (const row of flowRows) {
+      try {
+        flows[row.sessionId] = JSON.parse(row.flowData)
+      } catch (_) {}
+    }
+
+    res.json({
+      success: true,
+      backup: {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        sessions,
+        flows,
+        apiKeys
+      }
+    })
+  } catch (error) {
+    sendErrorResponse(res, 500, error.message)
+  }
+}
+
+const restoreAdminBackupHandler = async (req, res) => {
+  try {
+    const backup = req.body && req.body.backup ? req.body.backup : req.body
+    if (!backup || typeof backup !== 'object') {
+      return sendErrorResponse(res, 400, 'Arquivo de backup inválido')
+    }
+
+    let restoredSessions = 0
+    let restoredFlows = 0
+
+    if (Array.isArray(backup.sessions)) {
+      for (const s of backup.sessions) {
+        if (!s || !s.sessionId) continue
+        await upsertSession(s.sessionId, {
+          name: s.name,
+          phone: s.phone,
+          tag: s.tag,
+          webhook: s.webhook,
+          ownerKeyId: s.ownerKeyId !== undefined ? s.ownerKeyId : null
+        })
+        restoredSessions++
+      }
+    }
+
+    if (backup.flows && typeof backup.flows === 'object') {
+      for (const [sessionId, flowData] of Object.entries(backup.flows)) {
+        try {
+          typebotManager.saveFlow(sessionId, flowData)
+          restoredFlows++
+        } catch (_) {}
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `Backup restaurado: ${restoredSessions} instância(s) e ${restoredFlows} fluxo(s).`,
+      restoredSessions,
+      restoredFlows
+    })
+  } catch (error) {
+    sendErrorResponse(res, 400, error.message)
+  }
+}
+
 module.exports = {
   getAuthMe,
   listKeysHandler,
   createKeyHandler,
   updateKeyHandler,
   rotateKeyHandler,
-  deleteKeyHandler
+  deleteKeyHandler,
+  exportAdminBackupHandler,
+  restoreAdminBackupHandler
 }

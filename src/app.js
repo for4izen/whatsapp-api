@@ -8,6 +8,7 @@ const app = express()
 
 // Initialize Express app
 app.disable('x-powered-by')
+app.set('trust proxy', 1)
 app.use(express.json({ limit: maxAttachmentSize + 1000000 }))
 app.use(express.urlencoded({ limit: maxAttachmentSize + 1000000, extended: true }))
 

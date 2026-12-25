@@ -40,6 +40,9 @@ adminKeysRouter.patch('/:id', apiKeyController.updateKeyHandler)
 adminKeysRouter.post('/:id/rotate', apiKeyController.rotateKeyHandler)
 adminKeysRouter.delete('/:id', apiKeyController.deleteKeyHandler)
 
+routes.get('/admin/backup', [middleware.rateLimiter, middleware.apikey, middleware.requireAdmin], apiKeyController.exportAdminBackupHandler)
+routes.post('/admin/backup/restore', [middleware.rateLimiter, middleware.apikey, middleware.requireAdmin], apiKeyController.restoreAdminBackupHandler)
+
 /**
  * ================
  * TYPEBOT FLOW ENDPOINTS

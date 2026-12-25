@@ -152,6 +152,8 @@ async function loadAuthInfo() {
   }
 }
 
+let cachedApiKeys = []
+
 async function loadApiKeys() {
   const tbody = document.getElementById('apiKeysTableBody')
   if (!tbody) return
@@ -159,12 +161,13 @@ async function loadApiKeys() {
     const res = await apiRequest('/admin/keys')
     const json = await res.json()
     if (!res.ok || !json.success) {
-      tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem; text-align:center; color:#f87171;">Sem permissão ou erro ao carregar chaves.</td></tr>'
+      tbody.innerHTML = '<tr><td colspan="8" style="padding:1.5rem; text-align:center; color:#f87171;">Sem permissão ou erro ao carregar chaves.</td></tr>'
       return
     }
     const keys = json.data || []
+    cachedApiKeys = keys
     if (keys.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" style="padding:1.5rem; text-align:center; color:var(--text-muted);">Nenhuma API Key de usuário cadastrada ainda.</td></tr>'
+      tbody.innerHTML = '<tr><td colspan="8" style="padding:1.5rem; text-align:center; color:var(--text-muted);">Nenhuma API Key de usuário cadastrada ainda.</td></tr>'
       return
     }
     tbody.innerHTML = keys.map(k => {
@@ -187,6 +190,7 @@ async function loadApiKeys() {
           </td>
           <td style="padding: 0.65rem; font-size:0.8rem; color:var(--text-muted);">${lastUsed}</td>
           <td style="padding: 0.65rem; text-align:right; white-space:nowrap;">
+            <button class="btn btn-secondary btn-sm" onclick="openEditApiKeyModal(${k.id})" title="Editar usuário e limites">✏️ Editar</button>
             <button class="btn btn-secondary btn-sm" onclick="rotateApiKeyById(${k.id})" title="Gerar nova chave">🔄 Rotacionar</button>
             <button class="btn btn-danger btn-sm" onclick="deleteApiKeyById(${k.id}, '${escapeHtml(k.name)}')" title="Remover">🗑️</button>
           </td>
@@ -249,6 +253,51 @@ function copyGeneratedApiKey() {
   navigator.clipboard.writeText(valEl.textContent).then(() => {
     showToast('API Key copiada para a área de transferência!')
   })
+}
+
+function openEditApiKeyModal(id) {
+  const key = cachedApiKeys.find(k => k.id === id)
+  if (!key) return
+  document.getElementById('editKeyId').value = key.id
+  document.getElementById('editKeyName').value = key.name || ''
+  document.getElementById('editKeyEmail').value = key.email || ''
+  document.getElementById('editKeyMaxInstances').value = key.maxInstances || 1
+  document.getElementById('editKeyRlMin').value = key.rateLimitPerMinute ?? 60
+  document.getElementById('editKeyRlHour').value = key.rateLimitPerHour ?? 1000
+  document.getElementById('editKeyRlDay').value = key.rateLimitPerDay ?? 5000
+  document.getElementById('editKeyRlWeek').value = key.rateLimitPerWeek ?? 25000
+  const modal = document.getElementById('editApiKeyModal')
+  if (modal) modal.classList.remove('hidden')
+}
+
+async function saveEditedApiKey() {
+  const id = parseInt(document.getElementById('editKeyId').value, 10)
+  if (!id) return
+  const payload = {
+    name: document.getElementById('editKeyName').value.trim(),
+    email: document.getElementById('editKeyEmail').value.trim(),
+    maxInstances: parseInt(document.getElementById('editKeyMaxInstances').value, 10) || 1,
+    rateLimitPerMinute: parseInt(document.getElementById('editKeyRlMin').value, 10),
+    rateLimitPerHour: parseInt(document.getElementById('editKeyRlHour').value, 10),
+    rateLimitPerDay: parseInt(document.getElementById('editKeyRlDay').value, 10),
+    rateLimitPerWeek: parseInt(document.getElementById('editKeyRlWeek').value, 10)
+  }
+  try {
+    const res = await apiRequest(`/admin/keys/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    })
+    const json = await res.json()
+    if (!res.ok || !json.success) {
+      showToast(json.error || 'Erro ao atualizar usuário', 'error')
+      return
+    }
+    closeModal('editApiKeyModal')
+    showToast('Usuário e limites atualizados com sucesso!')
+    loadApiKeys()
+  } catch (_) {
+    showToast('Erro ao atualizar usuário', 'error')
+  }
 }
 
 async function changeApiKeyStatus(id, status) {

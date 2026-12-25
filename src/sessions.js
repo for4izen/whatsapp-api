@@ -223,6 +223,9 @@ const initializeEvents = (client, sessionId) => {
           }
         }
 
+        const { recordMessageReceived } = require('./services/usageTracker')
+        recordMessageReceived(sessionId)
+
         triggerWebhook(sessionWebhook, sessionId, 'message', { message })
 
         // Processar fluxo de Typebot configurado para esta sessão

@@ -30,8 +30,16 @@ const listKeysHandler = async (req, res) => {
 
 const createKeyHandler = async (req, res) => {
   try {
-    const { name, email, maxInstances } = req.body
-    const created = await createApiKey({ name, email, maxInstances })
+    const { name, email, maxInstances, rateLimitPerMinute, rateLimitPerHour, rateLimitPerDay, rateLimitPerWeek } = req.body
+    const created = await createApiKey({
+      name,
+      email,
+      maxInstances,
+      rateLimitPerMinute,
+      rateLimitPerHour,
+      rateLimitPerDay,
+      rateLimitPerWeek
+    })
     res.status(201).json({
       success: true,
       message: 'API Key criada com sucesso. Copie agora — ela não será exibida novamente.',
@@ -46,8 +54,17 @@ const updateKeyHandler = async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10)
     if (!id) return sendErrorResponse(res, 400, 'ID inválido')
-    const { name, email, status, maxInstances } = req.body
-    const updated = await updateApiKey(id, { name, email, status, maxInstances })
+    const { name, email, status, maxInstances, rateLimitPerMinute, rateLimitPerHour, rateLimitPerDay, rateLimitPerWeek } = req.body
+    const updated = await updateApiKey(id, {
+      name,
+      email,
+      status,
+      maxInstances,
+      rateLimitPerMinute,
+      rateLimitPerHour,
+      rateLimitPerDay,
+      rateLimitPerWeek
+    })
     res.json({ success: true, data: updated })
   } catch (error) {
     sendErrorResponse(res, 400, error.message)

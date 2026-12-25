@@ -92,9 +92,10 @@ sessionRouter.post('/terminate/:sessionId', [middleware.sessionNameValidation, m
 sessionRouter.post('/terminateInactive', middleware.requireAdmin, sessionController.terminateInactiveSessions)
 sessionRouter.post('/terminateAll', middleware.requireAdmin, sessionController.terminateAllSessions)
 
-// Session metadata (name, phone, tag, webhook)
+// Session metadata (name, phone, tag, webhook) & usage stats
 sessionRouter.get('/metadata/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.getSessionMetaHandler)
 sessionRouter.post('/metadata/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.updateSessionMetaHandler)
+sessionRouter.get('/usage/:sessionId', [middleware.sessionNameValidation, middleware.sessionOwnership], sessionController.getSessionUsageHandler)
 
 /**
  * ================
@@ -107,7 +108,7 @@ clientRouter.use(middleware.apikey)
 clientRouter.use(middleware.clientSwagger)
 routes.use('/client', clientRouter)
 
-const sessionGuard = [middleware.sessionNameValidation, middleware.sessionOwnership, middleware.sessionValidation]
+const sessionGuard = [middleware.sessionNameValidation, middleware.sessionOwnership, middleware.instanceRateLimiter, middleware.sessionValidation]
 
 clientRouter.get('/getClassInfo/:sessionId', sessionGuard, clientController.getClassInfo)
 clientRouter.post('/acceptInvite/:sessionId', sessionGuard, clientController.acceptInvite)

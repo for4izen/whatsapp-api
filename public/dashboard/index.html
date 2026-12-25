@@ -457,6 +457,57 @@
             </div>
           </form>
         </div>
+
+        <!-- Estatísticas e Cotas da Instância -->
+        <div class="card-box" style="max-width: 760px; margin: 1.5rem auto 0 auto; padding: 1.75rem 2rem;">
+          <div class="box-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.9rem;">
+            <div>
+              <h3 class="box-title" style="font-size: 1.15rem;">📊 Estatísticas &amp; Cotas de Uso</h3>
+              <p class="box-desc">Consumo em tempo real desta instância (hora, dia e semana) e histórico dos últimos 7 dias.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadInstanceUsage(currentTypebotSessionId)">🔄 Atualizar</button>
+          </div>
+
+          <div id="instUsageCards" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom: 1.25rem;">
+            <div style="padding:0.85rem; border-radius:8px; background:rgba(0,0,0,0.22); border:1px solid var(--border-color);">
+              <div style="font-size:0.75rem; color:var(--text-muted);">Esta Hora</div>
+              <div id="usageHourVal" style="font-size:1.15rem; font-weight:700; margin-top:0.2rem;">-</div>
+            </div>
+            <div style="padding:0.85rem; border-radius:8px; background:rgba(0,0,0,0.22); border:1px solid var(--border-color);">
+              <div style="font-size:0.75rem; color:var(--text-muted);">Hoje (Req)</div>
+              <div id="usageDayVal" style="font-size:1.15rem; font-weight:700; margin-top:0.2rem;">-</div>
+            </div>
+            <div style="padding:0.85rem; border-radius:8px; background:rgba(0,0,0,0.22); border:1px solid var(--border-color);">
+              <div style="font-size:0.75rem; color:var(--text-muted);">Semana (7d)</div>
+              <div id="usageWeekVal" style="font-size:1.15rem; font-weight:700; margin-top:0.2rem;">-</div>
+            </div>
+            <div style="padding:0.85rem; border-radius:8px; background:rgba(0,0,0,0.22); border:1px solid var(--border-color);">
+              <div style="font-size:0.75rem; color:var(--text-muted);">Enviadas / Recebidas</div>
+              <div id="usageMsgsVal" style="font-size:1.15rem; font-weight:700; margin-top:0.2rem;">-</div>
+            </div>
+            <div style="padding:0.85rem; border-radius:8px; background:rgba(0,0,0,0.22); border:1px solid var(--border-color);">
+              <div style="font-size:0.75rem; color:var(--text-muted);">Bloqueios (429)</div>
+              <div id="usage429Val" style="font-size:1.15rem; font-weight:700; color:#f87171; margin-top:0.2rem;">0</div>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border-color); color:var(--text-muted); text-align:left;">
+                  <th style="padding:0.5rem;">Data</th>
+                  <th style="padding:0.5rem;">Requisições</th>
+                  <th style="padding:0.5rem;">Enviadas</th>
+                  <th style="padding:0.5rem;">Recebidas</th>
+                  <th style="padding:0.5rem;">429</th>
+                </tr>
+              </thead>
+              <tbody id="instUsageHistoryBody">
+                <tr><td colspan="5" style="padding:1rem; text-align:center; color:var(--text-muted);">Sem dados registrados ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
     </div>
@@ -482,7 +533,7 @@
       <!-- Formulário de Criação -->
       <div class="card-box" style="margin-bottom: 1.5rem; padding: 1.25rem 1.5rem;">
         <h3 style="margin: 0 0 1rem 0; font-size: 1rem;">Nova API Key de Usuário</h3>
-        <form id="createApiKeyForm" onsubmit="event.preventDefault(); createApiKeyFromForm();" style="display: grid; grid-template-columns: 1fr 1fr 140px auto; gap: 0.75rem; align-items: end;">
+        <form id="createApiKeyForm" onsubmit="event.preventDefault(); createApiKeyFromForm();" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; align-items: end;">
           <div>
             <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Nome do Usuário</label>
             <input type="text" id="newKeyName" placeholder="Ex: João Silva" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
@@ -494,6 +545,22 @@
           <div>
             <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Máx. Instâncias</label>
             <input type="number" id="newKeyMaxInstances" min="1" value="1" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Min (0=∞)</label>
+            <input type="number" id="newKeyRlMin" min="0" value="60" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Hora (0=∞)</label>
+            <input type="number" id="newKeyRlHour" min="0" value="1000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Dia (0=∞)</label>
+            <input type="number" id="newKeyRlDay" min="0" value="5000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
+          </div>
+          <div>
+            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Semana (0=∞)</label>
+            <input type="number" id="newKeyRlWeek" min="0" value="25000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
           </div>
           <button type="submit" class="btn btn-primary">Gerar API Key</button>
         </form>
@@ -517,6 +584,7 @@
               <th style="padding: 0.65rem;">E-mail</th>
               <th style="padding: 0.65rem;">Chave</th>
               <th style="padding: 0.65rem;">Instâncias</th>
+              <th style="padding: 0.65rem;">Limites (Min/H/D/Sem)</th>
               <th style="padding: 0.65rem;">Status</th>
               <th style="padding: 0.65rem;">Último Uso</th>
               <th style="padding: 0.65rem; text-align: right;">Ações</th>

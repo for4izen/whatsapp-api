@@ -169,12 +169,15 @@ async function loadApiKeys() {
     }
     tbody.innerHTML = keys.map(k => {
       const lastUsed = k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString('pt-BR') : 'Nunca'
+      const fmtLim = (v) => (v === 0 ? '∞' : v)
+      const limitsText = `${fmtLim(k.rateLimitPerMinute)} / ${fmtLim(k.rateLimitPerHour)} / ${fmtLim(k.rateLimitPerDay)} / ${fmtLim(k.rateLimitPerWeek)}`
       return `
         <tr style="border-bottom: 1px solid var(--border-color);">
           <td style="padding: 0.65rem; font-weight: 600;">${escapeHtml(k.name)}</td>
           <td style="padding: 0.65rem; color: var(--text-muted);">${escapeHtml(k.email)}</td>
           <td style="padding: 0.65rem;"><code style="font-family:var(--font-mono); font-size:0.8rem;">${escapeHtml(k.keyPrefix)}</code></td>
           <td style="padding: 0.65rem;">${k.instancesCount || 0} / ${k.maxInstances}</td>
+          <td style="padding: 0.65rem; font-size:0.78rem; color:var(--text-muted);">${limitsText}</td>
           <td style="padding: 0.65rem;">
             <select onchange="changeApiKeyStatus(${k.id}, this.value)" style="padding:0.3rem 0.5rem; border-radius:6px; background:rgba(0,0,0,0.3); color:var(--text-primary); border:1px solid var(--border-color);">
               <option value="ACTIVE" ${k.status === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
@@ -199,10 +202,22 @@ async function createApiKeyFromForm() {
   const name = document.getElementById('newKeyName').value.trim()
   const email = document.getElementById('newKeyEmail').value.trim()
   const maxInstances = parseInt(document.getElementById('newKeyMaxInstances').value, 10) || 1
+  const rateLimitPerMinute = parseInt(document.getElementById('newKeyRlMin').value, 10)
+  const rateLimitPerHour = parseInt(document.getElementById('newKeyRlHour').value, 10)
+  const rateLimitPerDay = parseInt(document.getElementById('newKeyRlDay').value, 10)
+  const rateLimitPerWeek = parseInt(document.getElementById('newKeyRlWeek').value, 10)
   try {
     const res = await apiRequest('/admin/keys', {
       method: 'POST',
-      body: JSON.stringify({ name, email, maxInstances })
+      body: JSON.stringify({
+        name,
+        email,
+        maxInstances,
+        rateLimitPerMinute,
+        rateLimitPerHour,
+        rateLimitPerDay,
+        rateLimitPerWeek
+      })
     })
     const json = await res.json()
     if (!res.ok || !json.success) {
@@ -904,10 +919,53 @@ function switchInstanceSubTab(subTab) {
     if (btnSettings) btnSettings.classList.add('active')
     if (sectionSettings) sectionSettings.classList.remove('hidden')
     loadInstanceMetadata(currentTypebotSessionId)
+    loadInstanceUsage(currentTypebotSessionId)
   } else {
     if (btnBot) btnBot.classList.add('active')
     if (sectionBot) sectionBot.classList.remove('hidden')
   }
+}
+
+async function loadInstanceUsage(sessionId) {
+  if (!sessionId) return
+  try {
+    const res = await apiRequest(`/session/usage/${sessionId}`)
+    const json = await res.json()
+    if (!res.ok || !json.success || !json.data) return
+    const u = json.data
+    const lim = u.limits || {}
+    const fmt = (cur, max) => (max && max > 0 ? `${cur} / ${max}` : `${cur}`)
+
+    const elHour = document.getElementById('usageHourVal')
+    const elDay = document.getElementById('usageDayVal')
+    const elWeek = document.getElementById('usageWeekVal')
+    const elMsgs = document.getElementById('usageMsgsVal')
+    const el429 = document.getElementById('usage429Val')
+    const tbody = document.getElementById('instUsageHistoryBody')
+
+    if (elHour) elHour.textContent = fmt(u.currentHour, lim.rateLimitPerHour)
+    if (elDay) elDay.textContent = fmt(u.today.totalRequests, lim.rateLimitPerDay)
+    if (elWeek) elWeek.textContent = fmt(u.week.totalRequests, lim.rateLimitPerWeek)
+    if (elMsgs) elMsgs.textContent = `${u.today.messagesSent} / ${u.today.messagesReceived}`
+    if (el429) el429.textContent = String(u.today.rateLimitedCount || 0)
+
+    if (tbody) {
+      const rows = u.history || []
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" style="padding:1rem; text-align:center; color:var(--text-muted);">Sem dados registrados ainda.</td></tr>'
+      } else {
+        tbody.innerHTML = rows.map(r => `
+          <tr style="border-bottom:1px solid var(--border-color);">
+            <td style="padding:0.5rem;">${escapeHtml(r.date)}</td>
+            <td style="padding:0.5rem; font-weight:600;">${r.totalRequests}</td>
+            <td style="padding:0.5rem;">${r.messagesSent}</td>
+            <td style="padding:0.5rem;">${r.messagesReceived}</td>
+            <td style="padding:0.5rem; color:${r.rateLimitedCount > 0 ? '#f87171' : 'var(--text-muted)'};">${r.rateLimitedCount}</td>
+          </tr>
+        `).join('')
+      }
+    }
+  } catch (_) {}
 }
 
 // Carrega os metadados da instância (nome, tag, webhook e dono para Admin)

@@ -21,11 +21,27 @@ function generateRawApiKey() {
   return { plainKey, keyHash, keyPrefix }
 }
 
+const DEFAULT_RATE_LIMITS = Object.freeze({
+  rateLimitPerMinute: 60,
+  rateLimitPerHour: 1000,
+  rateLimitPerDay: 5000,
+  rateLimitPerWeek: 25000
+})
+
+function parseLimit(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback
+  const n = parseInt(val, 10)
+  return Number.isNaN(n) || n < 0 ? fallback : n
+}
+
 async function findActiveKeyByPlain(plainKey) {
   if (!plainKey || typeof plainKey !== 'string') return null
   const keyHash = hashApiKey(plainKey.trim())
   const row = await get(
-    'SELECT id, name, email, keyPrefix, status, maxInstances, lastUsedAt, createdAt, updatedAt FROM api_keys WHERE keyHash = ?',
+    `SELECT id, name, email, keyPrefix, status, maxInstances,
+            rateLimitPerMinute, rateLimitPerHour, rateLimitPerDay, rateLimitPerWeek,
+            lastUsedAt, createdAt, updatedAt
+     FROM api_keys WHERE keyHash = ?`,
     [keyHash]
   )
   if (!row) return null
@@ -46,6 +62,10 @@ async function listApiKeys() {
       k.keyPrefix,
       k.status,
       k.maxInstances,
+      k.rateLimitPerMinute,
+      k.rateLimitPerHour,
+      k.rateLimitPerDay,
+      k.rateLimitPerWeek,
       k.lastUsedAt,
       k.createdAt,
       k.updatedAt,
@@ -59,15 +79,30 @@ async function listApiKeys() {
 
 async function getApiKeyById(id) {
   return await get(
-    'SELECT id, name, email, keyPrefix, status, maxInstances, lastUsedAt, createdAt, updatedAt FROM api_keys WHERE id = ?',
+    `SELECT id, name, email, keyPrefix, status, maxInstances,
+            rateLimitPerMinute, rateLimitPerHour, rateLimitPerDay, rateLimitPerWeek,
+            lastUsedAt, createdAt, updatedAt
+     FROM api_keys WHERE id = ?`,
     [id]
   )
 }
 
-async function createApiKey({ name, email, maxInstances = 1 }) {
+async function createApiKey({
+  name,
+  email,
+  maxInstances = 1,
+  rateLimitPerMinute,
+  rateLimitPerHour,
+  rateLimitPerDay,
+  rateLimitPerWeek
+}) {
   const cleanName = String(name || '').trim()
   const cleanEmail = String(email || '').trim().toLowerCase()
   const limit = Math.max(1, parseInt(maxInstances, 10) || 1)
+  const rlMin = parseLimit(rateLimitPerMinute, DEFAULT_RATE_LIMITS.rateLimitPerMinute)
+  const rlHour = parseLimit(rateLimitPerHour, DEFAULT_RATE_LIMITS.rateLimitPerHour)
+  const rlDay = parseLimit(rateLimitPerDay, DEFAULT_RATE_LIMITS.rateLimitPerDay)
+  const rlWeek = parseLimit(rateLimitPerWeek, DEFAULT_RATE_LIMITS.rateLimitPerWeek)
 
   if (!cleanName || !cleanEmail || !cleanEmail.includes('@')) {
     throw new Error('Nome e e-mail válidos são obrigatórios')
@@ -82,15 +117,27 @@ async function createApiKey({ name, email, maxInstances = 1 }) {
   const now = new Date().toISOString()
 
   const result = await run(`
-    INSERT INTO api_keys (name, email, keyHash, keyPrefix, status, maxInstances, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `, [cleanName, cleanEmail, keyHash, keyPrefix, API_KEY_STATUS.ACTIVE, limit, now, now])
+    INSERT INTO api_keys (
+      name, email, keyHash, keyPrefix, status, maxInstances,
+      rateLimitPerMinute, rateLimitPerHour, rateLimitPerDay, rateLimitPerWeek,
+      createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [cleanName, cleanEmail, keyHash, keyPrefix, API_KEY_STATUS.ACTIVE, limit, rlMin, rlHour, rlDay, rlWeek, now, now])
 
   const created = await getApiKeyById(result.lastID)
   return { ...created, apiKey: plainKey }
 }
 
-async function updateApiKey(id, { name, email, status, maxInstances }) {
+async function updateApiKey(id, {
+  name,
+  email,
+  status,
+  maxInstances,
+  rateLimitPerMinute,
+  rateLimitPerHour,
+  rateLimitPerDay,
+  rateLimitPerWeek
+}) {
   const existing = await getApiKeyById(id)
   if (!existing) {
     throw new Error('API Key não encontrada')
@@ -100,6 +147,10 @@ async function updateApiKey(id, { name, email, status, maxInstances }) {
   const updatedEmail = email !== undefined ? String(email).trim().toLowerCase() : existing.email
   const updatedMax = maxInstances !== undefined ? Math.max(1, parseInt(maxInstances, 10) || 1) : existing.maxInstances
   const updatedStatus = status !== undefined ? String(status).toUpperCase() : existing.status
+  const rlMin = parseLimit(rateLimitPerMinute, existing.rateLimitPerMinute)
+  const rlHour = parseLimit(rateLimitPerHour, existing.rateLimitPerHour)
+  const rlDay = parseLimit(rateLimitPerDay, existing.rateLimitPerDay)
+  const rlWeek = parseLimit(rateLimitPerWeek, existing.rateLimitPerWeek)
 
   if (!updatedName || !updatedEmail || !updatedEmail.includes('@')) {
     throw new Error('Nome e e-mail válidos são obrigatórios')
@@ -111,9 +162,11 @@ async function updateApiKey(id, { name, email, status, maxInstances }) {
   const now = new Date().toISOString()
   await run(`
     UPDATE api_keys
-    SET name = ?, email = ?, status = ?, maxInstances = ?, updatedAt = ?
+    SET name = ?, email = ?, status = ?, maxInstances = ?,
+        rateLimitPerMinute = ?, rateLimitPerHour = ?, rateLimitPerDay = ?, rateLimitPerWeek = ?,
+        updatedAt = ?
     WHERE id = ?
-  `, [updatedName, updatedEmail, updatedStatus, updatedMax, now, id])
+  `, [updatedName, updatedEmail, updatedStatus, updatedMax, rlMin, rlHour, rlDay, rlWeek, now, id])
 
   return await getApiKeyById(id)
 }

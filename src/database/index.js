@@ -57,9 +57,27 @@ db.serialize(() => {
       keyPrefix TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SUSPENDED', 'REVOKED')),
       maxInstances INTEGER NOT NULL DEFAULT 1,
+      rateLimitPerMinute INTEGER NOT NULL DEFAULT 60,
+      rateLimitPerHour INTEGER NOT NULL DEFAULT 1000,
+      rateLimitPerDay INTEGER NOT NULL DEFAULT 5000,
+      rateLimitPerWeek INTEGER NOT NULL DEFAULT 25000,
       lastUsedAt TEXT,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
+    )
+  `)
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS instance_usage_daily (
+      sessionId TEXT NOT NULL,
+      ownerKeyId INTEGER,
+      date TEXT NOT NULL,
+      totalRequests INTEGER NOT NULL DEFAULT 0,
+      messagesSent INTEGER NOT NULL DEFAULT 0,
+      messagesReceived INTEGER NOT NULL DEFAULT 0,
+      rateLimitedCount INTEGER NOT NULL DEFAULT 0,
+      lastRequestAt TEXT,
+      PRIMARY KEY (sessionId, date)
     )
   `)
 
@@ -105,12 +123,17 @@ db.serialize(() => {
     )
   `)
 
-  // Migração gradual para bancos existentes sem ownerKeyId
+  // Migrações graduais para bancos existentes
   db.run('ALTER TABLE sessions ADD COLUMN ownerKeyId INTEGER REFERENCES api_keys(id) ON DELETE SET NULL;', () => {})
+  db.run('ALTER TABLE api_keys ADD COLUMN rateLimitPerMinute INTEGER NOT NULL DEFAULT 60;', () => {})
+  db.run('ALTER TABLE api_keys ADD COLUMN rateLimitPerHour INTEGER NOT NULL DEFAULT 1000;', () => {})
+  db.run('ALTER TABLE api_keys ADD COLUMN rateLimitPerDay INTEGER NOT NULL DEFAULT 5000;', () => {})
+  db.run('ALTER TABLE api_keys ADD COLUMN rateLimitPerWeek INTEGER NOT NULL DEFAULT 25000;', () => {})
 
   db.run('CREATE INDEX IF NOT EXISTS idx_api_keys_keyHash ON api_keys(keyHash);')
   db.run('CREATE INDEX IF NOT EXISTS idx_api_keys_status ON api_keys(status);')
   db.run('CREATE INDEX IF NOT EXISTS idx_sessions_ownerKeyId ON sessions(ownerKeyId);')
+  db.run('CREATE INDEX IF NOT EXISTS idx_usage_daily_owner_date ON instance_usage_daily(ownerKeyId, date);')
   db.run('CREATE INDEX IF NOT EXISTS idx_user_states_session ON user_states(sessionId);')
   db.run('CREATE INDEX IF NOT EXISTS idx_session_logs_session ON session_logs(sessionId);')
 })

@@ -1,6 +1,8 @@
 const qr = require('qr-image')
 const { setupSession, deleteSession, reloadSession, validateSession, flushSessions, listAllSessions, sessions } = require('../sessions')
 const { getAllSessions, getSessionById, countSessionsByOwner, upsertSession, deleteSessionRecord } = require('../database/sessionManager')
+const { getApiKeyById } = require('../database/apiKeyManager')
+const { getSessionUsage } = require('../services/usageTracker')
 const { sendErrorResponse, waitForNestedObject } = require('../utils')
 
 /**
@@ -452,6 +454,38 @@ const updateSessionMetaHandler = async (req, res) => {
   }
 }
 
+const getSessionUsageHandler = async (req, res) => {
+  try {
+    const sessionId = req.params.sessionId
+    let limits = null
+    if (req.auth && req.auth.role === 'user') {
+      limits = {
+        rateLimitPerMinute: req.auth.rateLimitPerMinute,
+        rateLimitPerHour: req.auth.rateLimitPerHour,
+        rateLimitPerDay: req.auth.rateLimitPerDay,
+        rateLimitPerWeek: req.auth.rateLimitPerWeek
+      }
+    } else {
+      const meta = await getSessionById(sessionId)
+      if (meta && meta.ownerKeyId) {
+        const ownerKey = await getApiKeyById(meta.ownerKeyId)
+        if (ownerKey) {
+          limits = {
+            rateLimitPerMinute: ownerKey.rateLimitPerMinute,
+            rateLimitPerHour: ownerKey.rateLimitPerHour,
+            rateLimitPerDay: ownerKey.rateLimitPerDay,
+            rateLimitPerWeek: ownerKey.rateLimitPerWeek
+          }
+        }
+      }
+    }
+    const usage = await getSessionUsage(sessionId, limits)
+    res.json({ success: true, data: usage })
+  } catch (error) {
+    sendErrorResponse(res, 500, error.message)
+  }
+}
+
 module.exports = {
   listSessions,
   listDatabaseSessionsHandler,
@@ -464,5 +498,6 @@ module.exports = {
   terminateInactiveSessions,
   terminateAllSessions,
   getSessionMetaHandler,
-  updateSessionMetaHandler
+  updateSessionMetaHandler,
+  getSessionUsageHandler
 }

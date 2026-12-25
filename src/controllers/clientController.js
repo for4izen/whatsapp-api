@@ -130,6 +130,8 @@ const sendMessage = async (req, res) => {
         return sendErrorResponse(res, 404, 'contentType invalid, must be string, MessageMedia, MessageMediaFromURL, Location, Buttons, List, Contact or Poll')
     }
 
+    const { recordMessageSent } = require('../services/usageTracker')
+    recordMessageSent(req.params.sessionId, req.auth && req.auth.role === 'user' ? req.auth.apiKeyId : null)
     res.json({ success: true, message: messageOut })
   } catch (error) {
     console.log(error)

@@ -4,6 +4,7 @@ const { sendErrorResponse } = require('./utils')
 const { validateSession } = require('./sessions')
 const { findActiveKeyByPlain, touchLastUsed, API_KEY_STATUS } = require('./database/apiKeyManager')
 const { getSessionById } = require('./database/sessionManager')
+const { checkAndConsume } = require('./services/usageTracker')
 const rateLimiting = require('express-rate-limit')
 
 function safeEqual(a, b) {
@@ -50,7 +51,11 @@ const apikey = async (req, res, next) => {
       apiKeyId: keyRecord.id,
       name: keyRecord.name,
       email: keyRecord.email,
-      maxInstances: keyRecord.maxInstances
+      maxInstances: keyRecord.maxInstances,
+      rateLimitPerMinute: keyRecord.rateLimitPerMinute,
+      rateLimitPerHour: keyRecord.rateLimitPerHour,
+      rateLimitPerDay: keyRecord.rateLimitPerDay,
+      rateLimitPerWeek: keyRecord.rateLimitPerWeek
     }
     touchLastUsed(keyRecord.id)
     return next()
@@ -100,6 +105,33 @@ const sessionValidation = async (req, res, next) => {
   next()
 }
 
+const instanceRateLimiter = async (req, res, next) => {
+  const sessionId = req.params.sessionId
+  if (!sessionId) return next()
+  try {
+    const result = await checkAndConsume(sessionId, req.auth)
+    if (result.limit > 0) {
+      res.setHeader('X-RateLimit-Limit', String(result.limit))
+      res.setHeader('X-RateLimit-Remaining', String(result.remaining))
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(result.resetAt / 1000)))
+      res.setHeader('X-RateLimit-Window', result.window)
+    }
+    if (!result.allowed) {
+      res.setHeader('Retry-After', String(result.retryAfterSec))
+      return res.status(429).json({
+        success: false,
+        error: result.message,
+        window: result.window,
+        limit: result.limit,
+        retryAfterSec: result.retryAfterSec
+      })
+    }
+    return next()
+  } catch (err) {
+    return next()
+  }
+}
+
 const rateLimiter = rateLimiting({
   max: rateLimitMax,
   windowMs: rateLimitWindowMs,
@@ -141,6 +173,7 @@ module.exports = {
   apikey,
   requireAdmin,
   sessionOwnership,
+  instanceRateLimiter,
   sessionNameValidation,
   sessionSwagger,
   clientSwagger,

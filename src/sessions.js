@@ -236,6 +236,12 @@ const initializeEvents = (client, sessionId) => {
         }
 
         if (message.hasMedia && (!message._data?.size || message._data.size < maxAttachmentSize)) {
+          // Só baixa mídia se a instância realmente tiver um webhook configurado
+          const { getSessionById } = require('./database/sessionManager')
+          const sessionMeta = await getSessionById(sessionId).catch(() => null)
+          if (!sessionMeta || !sessionMeta.webhook || !sessionMeta.webhook.trim()) {
+            return
+          }
           console.log(`[MediaLog] Mensagem recebida com mídia! Session: ${sessionId} | ID: ${message.id?._serialized || message.id} | Type: ${message.type}`)
           if (typeof message.downloadMedia === 'function') {
             const tryDownloadWithRetry = async (retriesLeft = 4, delayMs = 1500) => {

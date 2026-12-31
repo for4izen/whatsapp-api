@@ -291,6 +291,49 @@
           </div>
         </div>
 
+        <!-- Card IA: Inteligência Artificial (Gemini / OpenAI) -->
+        <div class="card-box">
+          <div class="box-header" style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <h3 class="box-title">🤖 Inteligência Artificial (Gemini / OpenAI)</h3>
+              <p class="box-desc">Use sua própria chave de API para responder dúvidas livres automaticamente.</p>
+            </div>
+            <label class="switch-wrap">
+              <input type="checkbox" id="aiEnabledToggle" onchange="toggleAiFields()">
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <div id="aiFieldsBox" class="hidden" style="margin-top: 1rem;">
+            <div class="form-row-2" style="margin-bottom: 0.9rem;">
+              <div class="form-group">
+                <label for="aiProviderSelect">Provedor de IA:</label>
+                <select id="aiProviderSelect" class="form-select">
+                  <option value="gemini">Google Gemini (gemini-2.0-flash)</option>
+                  <option value="openai">OpenAI (gpt-4o-mini)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="aiModelInput">Modelo (opcional):</label>
+                <input type="text" id="aiModelInput" class="form-input" placeholder="Deixe vazio para usar o padrão">
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0.9rem;">
+              <label for="aiApiKeyInput">API Key da IA (sua conta Gemini ou OpenAI):</label>
+              <input type="password" id="aiApiKeyInput" class="form-input" placeholder="Cole sua chave AIza... ou sk-..." autocomplete="off">
+            </div>
+            <div class="form-group" style="margin-bottom: 0.9rem;">
+              <label class="checkbox-label" style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                <input type="checkbox" id="aiFallbackCheckbox" checked>
+                <span>Usar IA como <strong>Fallback inteligente</strong> quando o cliente digitar algo fora das opções do menu</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label for="aiSystemPromptInput">Instruções / Prompt da Empresa:</label>
+              <textarea id="aiSystemPromptInput" class="form-textarea" rows="3" placeholder="Você é o assistente da empresa X. Responda dúvidas sobre produtos, horários e entregas de forma clara e curta."></textarea>
+            </div>
+          </div>
+        </div>
+
         <!-- Card 2: Humanização, Anti-Ban & Regras de Atendimento -->
         <div class="card-box">
           <div class="box-header">
@@ -520,64 +563,32 @@
           <h2 class="section-title">Usuários &amp; API Keys</h2>
           <p class="section-desc">Gerencie chaves individuais por usuário. Cada cliente vê e controla apenas as próprias instâncias.</p>
         </div>
-        <div class="toolbar-actions" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-          <button class="btn btn-secondary btn-sm" onclick="downloadAdminBackup()">📥 Baixar Backup Completo</button>
+        <div class="toolbar-actions">
+          <button class="btn btn-primary btn-sm" onclick="openCreateApiKeyModal()">+ Nova API Key</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadAdminBackup()">📥 Backup</button>
           <label class="btn btn-secondary btn-sm" style="margin: 0; cursor: pointer;">
-            <span>📤 Restaurar Backup</span>
+            <span>📤 Restaurar</span>
             <input type="file" id="restoreAdminBackupInput" accept=".json" style="display: none;" onchange="restoreAdminBackup(event)">
           </label>
-          <button class="btn btn-secondary btn-sm" onclick="loadApiKeys()">🔄 Atualizar Lista</button>
+          <button class="btn btn-secondary btn-sm" onclick="loadApiKeys()">🔄 Atualizar</button>
         </div>
       </div>
 
-      <!-- Formulário de Criação -->
-      <div class="card-box" style="margin-bottom: 1.5rem; padding: 1.25rem 1.5rem;">
-        <h3 style="margin: 0 0 1rem 0; font-size: 1rem;">Nova API Key de Usuário</h3>
-        <form id="createApiKeyForm" onsubmit="event.preventDefault(); createApiKeyFromForm();" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; align-items: end;">
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Nome do Usuário</label>
-            <input type="text" id="newKeyName" placeholder="Ex: João Silva" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">E-mail</label>
-            <input type="email" id="newKeyEmail" placeholder="joao@empresa.com" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Máx. Instâncias</label>
-            <input type="number" id="newKeyMaxInstances" min="1" value="1" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Min (0=∞)</label>
-            <input type="number" id="newKeyRlMin" min="0" value="60" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Hora (0=∞)</label>
-            <input type="number" id="newKeyRlHour" min="0" value="1000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Dia (0=∞)</label>
-            <input type="number" id="newKeyRlDay" min="0" value="5000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <div>
-            <label style="display:block; font-size:0.8rem; color:var(--text-muted); margin-bottom:0.35rem;">Req / Semana (0=∞)</label>
-            <input type="number" id="newKeyRlWeek" min="0" value="25000" required style="width:100%; padding:0.55rem 0.75rem; border-radius:8px; border:1px solid var(--border-color); background:rgba(0,0,0,0.25); color:var(--text-primary);">
-          </div>
-          <button type="submit" class="btn btn-primary">Gerar API Key</button>
-        </form>
-
-        <!-- Banner de chave recém-gerada (exibida uma única vez) -->
-        <div id="generatedKeyBanner" class="hidden" style="margin-top: 1rem; padding: 0.9rem 1rem; border-radius: 8px; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
-          <div>
-            <div style="font-size: 0.8rem; color: #4ade80; font-weight: 600; margin-bottom: 0.25rem;">⚠️ Copie esta API Key agora — por segurança ela não será exibida novamente:</div>
-            <code id="generatedKeyValue" style="font-family: var(--font-mono); font-size: 0.9rem; color: #fff; word-break: break-all;"></code>
-          </div>
+      <!-- Banner de chave recém-gerada (exibida uma única vez) -->
+      <div id="generatedKeyBanner" class="key-reveal-banner hidden" style="margin-bottom: 1.25rem; margin-top: 0;">
+        <div>
+          <div style="font-size: 0.8rem; color: var(--wa-green); font-weight: 700; margin-bottom: 0.25rem;">⚠️ Copie esta API Key agora — por segurança ela não será exibida novamente:</div>
+          <code id="generatedKeyValue" style="font-family: var(--font-mono); font-size: 0.9rem; color: #fff; word-break: break-all;"></code>
+        </div>
+        <div style="display:flex; gap:0.5rem;">
           <button type="button" class="btn btn-primary btn-sm" onclick="copyGeneratedApiKey()">📋 Copiar Chave</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('generatedKeyBanner').classList.add('hidden')">✕</button>
         </div>
       </div>
 
       <!-- Tabela de Chaves -->
-      <div class="card-box" style="padding: 1rem 1.25rem; overflow-x: auto;">
-        <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
+      <div class="card-box" style="overflow-x: auto;">
+        <table class="data-table">
           <thead>
             <tr style="border-bottom: 1px solid var(--border-color); text-align: left; color: var(--text-muted);">
               <th style="padding: 0.65rem;">Usuário</th>
@@ -640,6 +651,54 @@
   </main>
 
 
+  <!-- Modal: Nova API Key de Usuário (Admin) -->
+  <div id="createApiKeyModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title">🔑 Nova API Key de Usuário</h3>
+        <button class="modal-close" onclick="closeModal('createApiKeyModal')">&times;</button>
+      </div>
+      <form id="createApiKeyForm" onsubmit="event.preventDefault(); createApiKeyFromForm();">
+        <div class="form-row-2" style="margin-bottom: 0.9rem;">
+          <div class="form-group">
+            <label class="form-label">Nome do Usuário</label>
+            <input type="text" id="newKeyName" class="form-input" placeholder="Ex: João Silva" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">E-mail</label>
+            <input type="email" id="newKeyEmail" class="form-input" placeholder="joao@empresa.com" required>
+          </div>
+        </div>
+        <div class="form-row-2" style="margin-bottom: 0.9rem;">
+          <div class="form-group">
+            <label class="form-label">Máx. Instâncias</label>
+            <input type="number" id="newKeyMaxInstances" class="form-input" min="1" value="1" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Req / Min (0=∞)</label>
+            <input type="number" id="newKeyRlMin" class="form-input" min="0" value="60" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Req / Hora (0=∞)</label>
+            <input type="number" id="newKeyRlHour" class="form-input" min="0" value="1000" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Req / Dia (0=∞)</label>
+            <input type="number" id="newKeyRlDay" class="form-input" min="0" value="5000" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Req / Semana (0=∞)</label>
+            <input type="number" id="newKeyRlWeek" class="form-input" min="0" value="25000" required>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeModal('createApiKeyModal')">Cancelar</button>
+          <button type="submit" class="btn btn-primary">🔑 Gerar API Key</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Modal: Editar Usuário / API Key (Admin) -->
   <div id="editApiKeyModal" class="modal-backdrop hidden">
     <div class="modal-card">
@@ -700,15 +759,94 @@
         <div class="form-row-2">
           <div class="form-group">
             <label for="stepTitleInput">Título da Etapa (Identificação interna):</label>
-            <input type="text" id="stepTitleInput" class="form-input" placeholder="Ex: Menu Inicial, Vendas, Dúvidas..." required>
+            <input type="text" id="stepTitleInput" class="form-input" placeholder="Ex: Menu Inicial, Consultar API, Verificar IF..." required>
           </div>
           <div class="form-group">
             <label for="stepIdentifierInput">Código / ID da Etapa:</label>
-            <input type="text" id="stepIdentifierInput" class="form-input" placeholder="Ex: start, precos, suporte" pattern="^[a-zA-Z0-9_-]+$" title="Apenas letras, números, traços e underscores" required>
+            <input type="text" id="stepIdentifierInput" class="form-input" placeholder="Ex: start, consultar_api, check_status" pattern="^[a-zA-Z0-9_-]+$" title="Apenas letras, números, traços e underscores" required>
             <span class="form-hint">Use <strong>start</strong> se esta for a etapa inicial do atendimento.</span>
           </div>
         </div>
 
+        <div class="form-group" style="margin-bottom: 1rem;">
+          <label for="stepTypeSelect" style="font-weight: 600;">Tipo do Bloco (Estilo Typebot):</label>
+          <select id="stepTypeSelect" class="form-select" onchange="onStepTypeChange()">
+            <option value="message">💬 Mensagem / Menu / Input</option>
+            <option value="http">🌐 HTTP Request (Integrar API &amp; salvar variáveis)</option>
+            <option value="ai">🤖 Bloco de IA (Prompt &rarr; salvar resposta em variável)</option>
+            <option value="condition">🔀 Condição (IF / Senão por variável)</option>
+          </select>
+        </div>
+
+        <!-- PAINEL: BLOCO HTTP REQUEST -->
+        <div id="stepBlockHttp" class="hidden" style="background: var(--bg-hover); padding: 1rem; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 1rem;">
+          <div class="form-row-2" style="margin-bottom: 0.75rem;">
+            <div class="form-group">
+              <label>Método HTTP:</label>
+              <select id="stepHttpMethod" class="form-select">
+                <option value="POST">POST</option>
+                <option value="GET">GET</option>
+                <option value="PUT">PUT</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>URL da API (aceita {variaveis}):</label>
+              <input type="url" id="stepHttpUrl" class="form-input" placeholder="https://sua-api.com/consulta/{cpf}">
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label>Body JSON (opcional, aceita {variaveis}):</label>
+            <textarea id="stepHttpBody" class="form-textarea" rows="3" placeholder='{"cpf": "{cpf}", "telefone": "{numero}"}'></textarea>
+          </div>
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label>Mapear resposta JSON para variáveis (1 por linha: <code>caminho.no.json = nome_variavel</code>):</label>
+            <textarea id="stepHttpMapping" class="form-textarea" rows="3" placeholder="data.existe = existe&#10;data.nome = nome_cliente&#10;data.link = link_resultado"></textarea>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>Próxima Etapa (Sucesso):</label>
+              <select id="stepHttpNextStep" class="form-select"></select>
+            </div>
+            <div class="form-group">
+              <label>Etapa em caso de Erro:</label>
+              <select id="stepHttpErrorStep" class="form-select"></select>
+            </div>
+          </div>
+        </div>
+
+        <!-- PAINEL: BLOCO DE IA -->
+        <div id="stepBlockAi" class="hidden" style="background: var(--bg-hover); padding: 1rem; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 1rem;">
+          <div class="form-group" style="margin-bottom: 0.75rem;">
+            <label>Prompt enviado para a IA (aceita {variaveis} e {ultima_mensagem}):</label>
+            <textarea id="stepAiBlockPrompt" class="form-textarea" rows="3" placeholder="Classifique a mensagem do cliente: {ultima_mensagem}. Responda apenas VENDAS, SUPORTE ou FINANCEIRO."></textarea>
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label>Salvar resposta da IA na variável:</label>
+              <input type="text" id="stepAiSaveVar" class="form-input" placeholder="resposta_ia" value="resposta_ia">
+            </div>
+            <div class="form-group">
+              <label>Próxima Etapa:</label>
+              <select id="stepAiNextStep" class="form-select"></select>
+            </div>
+          </div>
+        </div>
+
+        <!-- PAINEL: BLOCO DE CONDIÇÃO (IF) -->
+        <div id="stepBlockCondition" class="hidden" style="background: var(--bg-hover); padding: 1rem; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 1rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem;">
+            <label style="font-weight:600;">Regras IF (avaliadas na ordem):</label>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="addConditionRuleRow()">+ Adicionar Regra</button>
+          </div>
+          <div id="stepConditionRulesList" style="display:flex; flex-direction:column; gap:0.5rem; margin-bottom:0.75rem;"></div>
+          <div class="form-group">
+            <label>Senão (Etapa Padrão):</label>
+            <select id="stepConditionDefaultStep" class="form-select"></select>
+          </div>
+        </div>
+
+        <!-- PAINEL: BLOCO MENSAGEM / MENU / INPUT -->
+        <div id="stepBlockMessage">
         <div class="form-group">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
             <label for="stepMessageInput">Mensagem enviada pelo WhatsApp:</label>
@@ -718,13 +856,60 @@
               <button type="button" class="btn-chip" onclick="insertStepTag('{numero}')">+ {numero}</button>
             </div>
           </div>
-          <textarea id="stepMessageInput" class="form-textarea" rows="4" placeholder="Olá {nome}! Escolha uma das opções:" required></textarea>
+          <textarea id="stepMessageInput" class="form-textarea" rows="4" placeholder="Olá {nome}! Escolha uma das opções:"></textarea>
+          <span class="form-hint">Dica: use <strong>---</strong> em uma linha separada para dividir em múltiplos balões, e <strong>{variavel}</strong> para usar dados capturados.</span>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="stepMediaUrlInput">📷 Mídia / Imagem / Documento (URL opcional):</label>
+            <input type="url" id="stepMediaUrlInput" class="form-input" placeholder="https://exemplo.com/catalogo.jpg">
+          </div>
+          <div class="form-group">
+            <label for="stepKeywordsInput">🔑 Palavras-chave de gatilho (opcional):</label>
+            <input type="text" id="stepKeywordsInput" class="form-input" placeholder="Ex: boleto, pix, fatura">
+            <span class="form-hint">Separadas por vírgula. Pula direto para esta etapa.</span>
+          </div>
         </div>
 
         <div class="form-group">
-          <label for="stepMediaUrlInput">📷 Mídia / Imagem / Documento (URL opcional):</label>
-          <input type="url" id="stepMediaUrlInput" class="form-input" placeholder="https://exemplo.com/catalogo.jpg ou .pdf">
-          <span class="form-hint">Se preenchido, o bot enviará esta imagem ou arquivo junto da mensagem no WhatsApp.</span>
+          <label for="stepWebhookUrlInput">🔗 Webhook da Etapa / Integração CRM ou n8n (URL opcional):</label>
+          <input type="url" id="stepWebhookUrlInput" class="form-input" placeholder="https://seu-n8n.com/webhook/lead">
+          <span class="form-hint">Envia um POST com os dados e variáveis capturadas quando o cliente chegar nesta etapa.</span>
+        </div>
+
+        <!-- Captura de Variável (Modo Input) -->
+        <div class="form-group">
+          <div style="background: var(--bg-hover); padding: 0.8rem 1rem; border-radius: 8px; margin-bottom: 0.75rem; border: 1px solid var(--border-color);">
+            <label class="checkbox-label" style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer;">
+              <input type="checkbox" id="stepInputEnabledCheckbox" onchange="toggleStepInputFields()">
+              <span style="font-weight: 600;">📝 Capturar resposta livre do cliente em uma variável</span>
+            </label>
+            <div id="stepInputFieldsBox" class="hidden" style="margin-top: 0.8rem; display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem;">
+              <div>
+                <label style="font-size: 0.78rem; color: var(--text-muted); display:block; margin-bottom:0.25rem;">Nome da Variável (ex: email, cpf)</label>
+                <input type="text" id="stepInputVarName" class="form-input" placeholder="Ex: email">
+              </div>
+              <div>
+                <label style="font-size: 0.78rem; color: var(--text-muted); display:block; margin-bottom:0.25rem;">Validação</label>
+                <select id="stepInputValidation" class="form-select">
+                  <option value="text">Texto livre</option>
+                  <option value="email">E-mail</option>
+                  <option value="phone">Telefone</option>
+                  <option value="number">Número</option>
+                  <option value="cpf">CPF (11 dígitos)</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size: 0.78rem; color: var(--text-muted); display:block; margin-bottom:0.25rem;">Próxima Etapa após capturar</label>
+                <select id="stepInputNextStep" class="form-select"></select>
+              </div>
+              <div>
+                <label style="font-size: 0.78rem; color: var(--text-muted); display:block; margin-bottom:0.25rem;">Mensagem de erro (se inválido)</label>
+                <input type="text" id="stepInputErrorMsg" class="form-input" placeholder="Por favor, digite um valor válido.">
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="form-group">
@@ -732,6 +917,10 @@
             <label class="checkbox-label" style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer;">
               <input type="checkbox" id="stepIsHandoverCheckbox" onchange="toggleHandoverNotice()">
               <span style="font-weight: 600;">Transferir para Atendente Humano nesta etapa</span>
+            </label>
+            <label class="checkbox-label" style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer; margin-top: 0.6rem;">
+              <input type="checkbox" id="stepIsAiStepCheckbox">
+              <span style="font-weight: 600;">🤖 Etapa de Conversa Livre com IA (mantém o cliente conversando com a IA)</span>
             </label>
             <div id="handoverNotice" class="hidden" style="margin-top: 0.5rem; font-size: 0.8rem; color: var(--accent-yellow);">
               ℹ️ Ao atingir esta etapa, o bot pausará automaticamente para este contato, permitindo que você converse livremente pelo WhatsApp Web/celular.
@@ -753,6 +942,7 @@
             O cliente poderá responder com o número (ex: <strong>1</strong>) ou com o texto do botão.
           </span>
         </div>
+        </div><!-- /#stepBlockMessage -->
 
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" onclick="closeModal('typebotStepModal')">Cancelar</button>
@@ -1007,7 +1197,22 @@
           <button class="btn btn-secondary btn-sm">Aplicar Modelo</button>
         </div>
 
-        <!-- Template 5: Suporte Geral / SAC -->
+        <!-- Template 5: Ecossistema Elite Hub (Multi-Marcas) -->
+        <div class="template-card" onclick="applySegmentTemplate('software')">
+          <div class="template-card-icon">🚀</div>
+          <div class="template-card-info">
+            <h4 class="template-card-title">Ecossistema Elite Hub (Multi-Marcas)</h4>
+            <p class="template-card-desc">Fluxo completo com EliteTweaks, Elite Bio, Elite Coins e Elite Hub (links reais, keywords e captura de {email}).</p>
+            <div class="template-tags">
+              <span class="template-tag">9 Etapas</span>
+              <span class="template-tag">Multi-Marcas</span>
+              <span class="template-tag">Elite Hub</span>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm">Aplicar Modelo</button>
+        </div>
+
+        <!-- Template 6: Suporte Geral / SAC -->
         <div class="template-card" onclick="applySegmentTemplate('geral')">
           <div class="template-card-icon">🏢</div>
           <div class="template-card-info">

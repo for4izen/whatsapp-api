@@ -202,6 +202,17 @@ async function loadApiKeys() {
   }
 }
 
+function openCreateApiKeyModal() {
+  const form = document.getElementById('createApiKeyForm')
+  if (form) form.reset()
+  const maxEl = document.getElementById('newKeyMaxInstances')
+  if (maxEl) maxEl.value = '1'
+  const modal = document.getElementById('createApiKeyModal')
+  if (modal) modal.classList.remove('hidden')
+  const nameEl = document.getElementById('newKeyName')
+  if (nameEl) nameEl.focus()
+}
+
 async function createApiKeyFromForm() {
   const name = document.getElementById('newKeyName').value.trim()
   const email = document.getElementById('newKeyEmail').value.trim()
@@ -230,6 +241,7 @@ async function createApiKeyFromForm() {
     }
     document.getElementById('createApiKeyForm').reset()
     document.getElementById('newKeyMaxInstances').value = '1'
+    closeModal('createApiKeyModal')
     showGeneratedApiKey(json.data.apiKey)
     showToast('API Key criada com sucesso!')
     loadApiKeys()
@@ -705,6 +717,11 @@ function renderGrid(sessions) {
               <span class="detail-label">Processo:</span>
               <span class="detail-value">${session.inMemory ? 'Em Memória' : 'Disco'}</span>
             </div>
+            ${session.ownerName ? `
+            <div class="detail-row">
+              <span class="detail-label">Usuário:</span>
+              <span class="detail-value" style="color: var(--wa-green);">👤 ${escapeHtml(session.ownerName)}</span>
+            </div>` : ''}
           </div>
         </div>
 
@@ -1169,8 +1186,27 @@ function renderTypebotConfigToForm(flow) {
     toggleReminderFields()
   }
 
+  // Configuração de IA (Gemini / OpenAI)
+  const ai = flow.ai || {}
+  const aiToggle = document.getElementById('aiEnabledToggle')
+  if (aiToggle) {
+    aiToggle.checked = !!ai.enabled
+    document.getElementById('aiProviderSelect').value = ai.provider || 'gemini'
+    document.getElementById('aiModelInput').value = ai.model || ''
+    document.getElementById('aiApiKeyInput').value = ai.apiKey || ''
+    document.getElementById('aiFallbackCheckbox').checked = ai.useAsFallback !== false
+    document.getElementById('aiSystemPromptInput').value = ai.systemPrompt || ''
+    toggleAiFields()
+  }
+
   renderTypebotStepsGrid(flow.steps || [])
   renderTypebotLogs(flow.logs || [])
+}
+
+function toggleAiFields() {
+  const checked = document.getElementById('aiEnabledToggle')?.checked
+  const box = document.getElementById('aiFieldsBox')
+  if (box) box.classList.toggle('hidden', !checked)
 }
 
 function toggleBusinessHoursFields() {
@@ -1294,6 +1330,18 @@ function renderTypebotStepsGrid(steps) {
       badge = '<span class="step-badge-handover">Atendente Humano</span>'
     }
 
+    const stepType = step.type || 'message'
+    let typeBadge = ''
+    if (stepType === 'http') {
+      typeBadge = '<span class="step-media-pill" style="background:rgba(59,130,246,0.18); color:#60a5fa;">🌐 HTTP</span>'
+    } else if (stepType === 'ai' || step.isAiStep) {
+      typeBadge = '<span class="step-media-pill" style="background:rgba(139,92,246,0.2); color:#c084fc;">🤖 IA</span>'
+    } else if (stepType === 'condition') {
+      typeBadge = '<span class="step-media-pill" style="background:rgba(245,158,11,0.18); color:#fbbf24;">🔀 IF</span>'
+    } else if (step.input && step.input.enabled) {
+      typeBadge = `<span class="step-media-pill" style="background:rgba(16,185,129,0.16); color:var(--wa-green);">📝 {${escapeHtml(step.input.variable || 'var')}}</span>`
+    }
+
     const optionsHtml = (step.options || []).map(opt => `
       <div class="step-opt-item">
         <span class="step-opt-key">${escapeHtml(opt.key)}</span>
@@ -1313,7 +1361,8 @@ function renderTypebotStepsGrid(steps) {
               <span>${escapeHtml(step.title || `Etapa #${idx + 1}`)}</span>
               <span class="step-id-tag">#${escapeHtml(step.id)}</span>
             </div>
-            <div style="display:flex; gap:0.4rem; margin-top: 0.35rem;">
+            <div style="display:flex; gap:0.4rem; margin-top: 0.35rem; flex-wrap:wrap;">
+              ${typeBadge}
               ${statsBadge}
               ${mediaBadge}
             </div>
@@ -1422,6 +1471,15 @@ async function saveCurrentTypebotFlow() {
       days: bhDays,
       outOfHoursMessage: bhOutOfHoursMessage
     },
+    ai: {
+      enabled: !!document.getElementById('aiEnabledToggle')?.checked,
+      provider: document.getElementById('aiProviderSelect')?.value || 'gemini',
+      model: (document.getElementById('aiModelInput')?.value || '').trim(),
+      apiKey: (document.getElementById('aiApiKeyInput')?.value || '').trim(),
+      useAsFallback: !!document.getElementById('aiFallbackCheckbox')?.checked,
+      systemPrompt: (document.getElementById('aiSystemPromptInput')?.value || '').trim(),
+      maxHistory: 8
+    },
     steps: currentTypebotConfig?.steps || []
   }
 
@@ -1482,14 +1540,100 @@ async function setTypebotStepAsInitial(stepId) {
 }
 
 // Modal: Adicionar / Editar Etapa
+function buildStepSelectOptionsHtml() {
+  const existingSteps = currentTypebotConfig?.steps || []
+  let html = '<option value="start">start (Menu Principal)</option>'
+  existingSteps.forEach(s => {
+    if (s.id !== 'start') {
+      html += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.title)} (${escapeHtml(s.id)})</option>`
+    }
+  })
+  return html
+}
+
+function populateStepSelect(selectId, selectedId = 'start') {
+  const sel = document.getElementById(selectId)
+  if (!sel) return
+  sel.innerHTML = buildStepSelectOptionsHtml()
+  sel.value = selectedId || 'start'
+}
+
+function populateStepInputNextSelect(selectedId = 'start') {
+  populateStepSelect('stepInputNextStep', selectedId)
+}
+
+function onStepTypeChange() {
+  const type = document.getElementById('stepTypeSelect')?.value || 'message'
+  document.getElementById('stepBlockMessage')?.classList.toggle('hidden', type !== 'message')
+  document.getElementById('stepBlockHttp')?.classList.toggle('hidden', type !== 'http')
+  document.getElementById('stepBlockAi')?.classList.toggle('hidden', type !== 'ai')
+  document.getElementById('stepBlockCondition')?.classList.toggle('hidden', type !== 'condition')
+}
+
+function addConditionRuleRow(variable = '', operator = 'equals', value = '', nextStepId = 'start') {
+  const list = document.getElementById('stepConditionRulesList')
+  if (!list) return
+  const row = document.createElement('div')
+  row.className = 'condition-rule-row'
+  row.style.cssText = 'display:grid; grid-template-columns:1fr 120px 1fr 1fr auto; gap:0.4rem; align-items:center;'
+  row.innerHTML = `
+    <input type="text" class="form-input cond-var" placeholder="variavel" value="${escapeHtml(variable)}">
+    <select class="form-select cond-op">
+      <option value="equals" ${operator === 'equals' ? 'selected' : ''}>Igual a</option>
+      <option value="not_equals" ${operator === 'not_equals' ? 'selected' : ''}>Diferente</option>
+      <option value="contains" ${operator === 'contains' ? 'selected' : ''}>Contém</option>
+      <option value="exists" ${operator === 'exists' ? 'selected' : ''}>Existe</option>
+      <option value="empty" ${operator === 'empty' ? 'selected' : ''}>Vazio</option>
+      <option value="gt" ${operator === 'gt' ? 'selected' : ''}>Maior que</option>
+      <option value="lt" ${operator === 'lt' ? 'selected' : ''}>Menor que</option>
+    </select>
+    <input type="text" class="form-input cond-val" placeholder="valor" value="${escapeHtml(value)}">
+    <select class="form-select cond-target">${buildStepSelectOptionsHtml()}</select>
+    <button type="button" class="btn btn-danger-outline btn-sm" onclick="this.parentElement.remove()">✕</button>
+  `
+  const sel = row.querySelector('.cond-target')
+  if (sel && nextStepId) sel.value = nextStepId
+  list.appendChild(row)
+}
+
+function toggleStepInputFields() {
+  const checked = document.getElementById('stepInputEnabledCheckbox')?.checked
+  const box = document.getElementById('stepInputFieldsBox')
+  if (box) box.classList.toggle('hidden', !checked)
+}
+
 function openAddTypebotStepModal() {
   document.getElementById('typebotStepModalTitle').textContent = 'Nova Etapa do Fluxo'
   document.getElementById('editStepId').value = ''
   document.getElementById('stepTitleInput').value = ''
   document.getElementById('stepIdentifierInput').value = 'step_' + Date.now().toString().slice(-4)
+  document.getElementById('stepTypeSelect').value = 'message'
+  onStepTypeChange()
+  document.getElementById('stepHttpMethod').value = 'POST'
+  document.getElementById('stepHttpUrl').value = ''
+  document.getElementById('stepHttpBody').value = ''
+  document.getElementById('stepHttpMapping').value = ''
+  populateStepSelect('stepHttpNextStep', 'start')
+  populateStepSelect('stepHttpErrorStep', 'start')
+  document.getElementById('stepAiBlockPrompt').value = ''
+  document.getElementById('stepAiSaveVar').value = 'resposta_ia'
+  populateStepSelect('stepAiNextStep', 'start')
+  document.getElementById('stepConditionRulesList').innerHTML = ''
+  addConditionRuleRow()
+  populateStepSelect('stepConditionDefaultStep', 'start')
   document.getElementById('stepMessageInput').value = ''
   document.getElementById('stepMediaUrlInput').value = ''
+  document.getElementById('stepKeywordsInput').value = ''
+  document.getElementById('stepWebhookUrlInput').value = ''
+  document.getElementById('stepInputEnabledCheckbox').checked = false
+  document.getElementById('stepInputVarName').value = ''
+  document.getElementById('stepInputValidation').value = 'text'
+  document.getElementById('stepInputErrorMsg').value = ''
+  populateStepInputNextSelect('start')
+  toggleStepInputFields()
   document.getElementById('stepIsHandoverCheckbox').checked = false
+  const aiStepCb = document.getElementById('stepIsAiStepCheckbox')
+  if (aiStepCb) aiStepCb.checked = false
   toggleHandoverNotice()
 
   // Limpar lista de opções e adicionar 2 linhas padrão
@@ -1511,9 +1655,45 @@ function editTypebotStep(stepId) {
   document.getElementById('editStepId').value = step.id
   document.getElementById('stepTitleInput').value = step.title || ''
   document.getElementById('stepIdentifierInput').value = step.id
+  document.getElementById('stepTypeSelect').value = step.type || 'message'
+  onStepTypeChange()
+  const httpCfg = step.http || {}
+  document.getElementById('stepHttpMethod').value = httpCfg.method || 'POST'
+  document.getElementById('stepHttpUrl').value = httpCfg.url || ''
+  document.getElementById('stepHttpBody').value = typeof httpCfg.body === 'string' ? httpCfg.body : (httpCfg.body ? JSON.stringify(httpCfg.body, null, 2) : '')
+  document.getElementById('stepHttpMapping').value = Array.isArray(httpCfg.responseMapping)
+    ? httpCfg.responseMapping.map(m => `${m.path || ''} = ${m.variable || ''}`).join('\n')
+    : ''
+  populateStepSelect('stepHttpNextStep', httpCfg.nextStepId || 'start')
+  populateStepSelect('stepHttpErrorStep', httpCfg.errorNextStepId || 'start')
+
+  const aiCfg = step.ai || {}
+  document.getElementById('stepAiBlockPrompt').value = aiCfg.prompt || ''
+  document.getElementById('stepAiSaveVar').value = aiCfg.saveToVariable || 'resposta_ia'
+  populateStepSelect('stepAiNextStep', aiCfg.nextStepId || 'start')
+
+  const condList = document.getElementById('stepConditionRulesList')
+  condList.innerHTML = ''
+  if (Array.isArray(step.conditions) && step.conditions.length > 0) {
+    step.conditions.forEach(r => addConditionRuleRow(r.variable, r.operator, r.value, r.nextStepId))
+  } else {
+    addConditionRuleRow()
+  }
+  populateStepSelect('stepConditionDefaultStep', step.defaultNextStepId || 'start')
   document.getElementById('stepMessageInput').value = step.message || ''
   document.getElementById('stepMediaUrlInput').value = step.mediaUrl || ''
+  document.getElementById('stepKeywordsInput').value = Array.isArray(step.keywords) ? step.keywords.join(', ') : ''
+  document.getElementById('stepWebhookUrlInput').value = step.webhookUrl || ''
+  const inp = step.input || {}
+  document.getElementById('stepInputEnabledCheckbox').checked = !!inp.enabled
+  document.getElementById('stepInputVarName').value = inp.variable || ''
+  document.getElementById('stepInputValidation').value = inp.validation || 'text'
+  document.getElementById('stepInputErrorMsg').value = inp.errorMessage || ''
+  populateStepInputNextSelect(inp.nextStepId || 'start')
+  toggleStepInputFields()
   document.getElementById('stepIsHandoverCheckbox').checked = !!step.isHandover
+  const aiStepCb = document.getElementById('stepIsAiStepCheckbox')
+  if (aiStepCb) aiStepCb.checked = !!step.isAiStep
   toggleHandoverNotice()
 
   const optionsList = document.getElementById('stepOptionsModalList')
@@ -1574,11 +1754,65 @@ function saveTypebotStepFromModal() {
   const editId = document.getElementById('editStepId').value
   const title = document.getElementById('stepTitleInput').value.trim()
   const id = document.getElementById('stepIdentifierInput').value.trim()
+  const type = document.getElementById('stepTypeSelect')?.value || 'message'
   const message = document.getElementById('stepMessageInput').value.trim()
   const mediaUrl = document.getElementById('stepMediaUrlInput').value.trim()
-  const isHandover = document.getElementById('stepIsHandoverCheckbox').checked
 
-  if (!title || !id || !message) {
+  // Bloco HTTP
+  const mappingLines = (document.getElementById('stepHttpMapping')?.value || '').split('\n').map(l => l.trim()).filter(Boolean)
+  const responseMapping = mappingLines.map(line => {
+    const [pathPart, varPart] = line.split('=').map(s => (s || '').trim())
+    return varPart ? { path: pathPart, variable: varPart } : null
+  }).filter(Boolean)
+  const http = type === 'http'
+    ? {
+        method: document.getElementById('stepHttpMethod')?.value || 'POST',
+        url: (document.getElementById('stepHttpUrl')?.value || '').trim(),
+        body: (document.getElementById('stepHttpBody')?.value || '').trim(),
+        responseMapping,
+        nextStepId: document.getElementById('stepHttpNextStep')?.value || 'start',
+        errorNextStepId: document.getElementById('stepHttpErrorStep')?.value || 'start'
+      }
+    : undefined
+
+  // Bloco IA
+  const ai = type === 'ai'
+    ? {
+        prompt: (document.getElementById('stepAiBlockPrompt')?.value || '').trim(),
+        saveToVariable: (document.getElementById('stepAiSaveVar')?.value || 'resposta_ia').trim(),
+        nextStepId: document.getElementById('stepAiNextStep')?.value || 'start'
+      }
+    : undefined
+
+  // Bloco Condição (IF)
+  const conditions = []
+  if (type === 'condition') {
+    document.querySelectorAll('#stepConditionRulesList .condition-rule-row').forEach(r => {
+      const variable = r.querySelector('.cond-var').value.trim()
+      const operator = r.querySelector('.cond-op').value
+      const value = r.querySelector('.cond-val').value.trim()
+      const nextStepId = r.querySelector('.cond-target').value
+      if (variable) conditions.push({ variable, operator, value, nextStepId })
+    })
+  }
+  const defaultNextStepId = type === 'condition' ? (document.getElementById('stepConditionDefaultStep')?.value || 'start') : undefined
+  const keywordsRaw = document.getElementById('stepKeywordsInput').value.trim()
+  const keywords = keywordsRaw ? keywordsRaw.split(',').map(k => k.trim()).filter(Boolean) : []
+  const webhookUrl = document.getElementById('stepWebhookUrlInput').value.trim()
+  const inputEnabled = document.getElementById('stepInputEnabledCheckbox').checked
+  const input = inputEnabled
+    ? {
+        enabled: true,
+        variable: document.getElementById('stepInputVarName').value.trim(),
+        validation: document.getElementById('stepInputValidation').value || 'text',
+        nextStepId: document.getElementById('stepInputNextStep').value || 'start',
+        errorMessage: document.getElementById('stepInputErrorMsg').value.trim()
+      }
+    : { enabled: false }
+  const isHandover = document.getElementById('stepIsHandoverCheckbox').checked
+  const isAiStep = !!document.getElementById('stepIsAiStepCheckbox')?.checked
+
+  if (!title || !id || (type === 'message' && !message)) {
     showToast('Preencha título, código e mensagem da etapa.', 'warning')
     return
   }
@@ -1608,10 +1842,19 @@ function saveTypebotStepFromModal() {
       currentTypebotConfig.steps[idx] = {
         ...currentTypebotConfig.steps[idx],
         id,
+        type,
         title,
         message,
         mediaUrl,
+        keywords,
+        webhookUrl,
+        input,
+        http,
+        ai,
+        conditions: type === 'condition' ? conditions : undefined,
+        defaultNextStepId,
         isHandover,
+        isAiStep,
         options
       }
       showToast(`Etapa "${title}" atualizada!`, 'success')
@@ -1625,11 +1868,20 @@ function saveTypebotStepFromModal() {
 
     const newStep = {
       id,
+      type,
       title,
       message,
       mediaUrl,
+      keywords,
+      webhookUrl,
+      input,
+      http,
+      ai,
+      conditions: type === 'condition' ? conditions : undefined,
+      defaultNextStepId,
       isInitial: currentTypebotConfig.steps.length === 0 || id === 'start',
       isHandover,
+      isAiStep,
       options
     }
     currentTypebotConfig.steps.push(newStep)
@@ -1692,8 +1944,11 @@ function openTypebotSimulator() {
   document.getElementById('typebotSimulatorModal').classList.remove('hidden')
   
   simulatorCurrentStepId = null
+  simulatorVariables = {}
   triggerSimulatorFirstMessage()
 }
+
+let simulatorVariables = {}
 
 async function triggerSimulatorFirstMessage() {
   appendSimulatorBubble('Olá, gostaria de saber mais informações!', 'msg-outgoing')
@@ -1703,6 +1958,7 @@ async function triggerSimulatorFirstMessage() {
 function restartSimulatorChat() {
   document.getElementById('simulatorChatBody').innerHTML = ''
   simulatorCurrentStepId = null
+  simulatorVariables = {}
   triggerSimulatorFirstMessage()
 }
 
@@ -1732,7 +1988,8 @@ async function simulateBotResponse(userText) {
       body: JSON.stringify({
         text: userText,
         currentStepId: simulatorCurrentStepId,
-        contactName: 'Visitante'
+        contactName: 'Visitante',
+        variables: simulatorVariables
       })
     })
 
@@ -1745,14 +2002,22 @@ async function simulateBotResponse(userText) {
 
     if (res.ok && json.success) {
       simulatorCurrentStepId = json.stepId || json.nextStepId
+      if (json.variables && typeof json.variables === 'object') {
+        simulatorVariables = json.variables
+      }
 
       let mediaHtml = ''
       if (json.mediaUrl) {
         mediaHtml = `<img src="${escapeHtml(json.mediaUrl)}" class="chat-media-preview" alt="Mídia enviada pelo bot" onerror="this.style.display='none'">`
       }
 
-      const botReply = json.response || json.replyText || ''
-      appendSimulatorBubble((mediaHtml + escapeHtml(botReply)).replace(/\n/g, '<br>'), 'msg-incoming', true)
+      const balloons = Array.isArray(json.balloons) && json.balloons.length > 0
+        ? json.balloons
+        : [json.response || json.replyText || '']
+      balloons.forEach((b, idx) => {
+        const prefix = idx === 0 ? mediaHtml : ''
+        appendSimulatorBubble((prefix + escapeHtml(b)).replace(/\n/g, '<br>'), 'msg-incoming', true)
+      })
 
       if (json.isHandover) {
         appendSimulatorBubble('🤝 <em>[Atendimento transferido para um operador humano]</em>', 'msg-incoming', true)

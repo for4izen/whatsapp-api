@@ -408,7 +408,19 @@ const listSessions = async (req, res) => {
       const filtered = sessionList.filter(s => ownedIds.has(s.sessionId))
       return res.json({ success: true, message: 'Sessions retrieved successfully', data: filtered })
     }
-    res.json({ success: true, message: 'Sessions retrieved successfully', data: sessionList })
+    // Admin: enriquece cada sessão com o dono (ownerName / ownerEmail)
+    const dbSessions = await getAllSessions()
+    const metaMap = new Map(dbSessions.map(s => [s.sessionId, s]))
+    const enriched = sessionList.map(s => {
+      const meta = metaMap.get(s.sessionId)
+      return {
+        ...s,
+        ownerKeyId: meta ? meta.ownerKeyId : null,
+        ownerName: meta ? meta.ownerName : null,
+        ownerEmail: meta ? meta.ownerEmail : null
+      }
+    })
+    res.json({ success: true, message: 'Sessions retrieved successfully', data: enriched })
   } catch (error) {
     console.error('listSessions ERROR', error)
     sendErrorResponse(res, 500, 'Failed to list sessions')

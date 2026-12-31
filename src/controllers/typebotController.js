@@ -81,8 +81,8 @@ const simulate = async (req, res) => {
   */
   try {
     const { sessionId } = req.params
-    const { text, currentStepId, contactName } = req.body
-    const result = typebotManager.simulateStep(sessionId, text, currentStepId, contactName)
+    const { text, currentStepId, contactName, variables } = req.body
+    const result = await typebotManager.simulateStep(sessionId, text, currentStepId, contactName, variables)
     return res.status(200).json(result)
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message })
@@ -98,6 +98,15 @@ const cloneFlow = async (req, res) => {
     const sourceSessionId = req.body.sourceSessionId || req.body.fromSessionId
     if (!sourceSessionId) {
       return res.status(400).json({ success: false, message: 'sourceSessionId is required' })
+    }
+
+    // Impede usuário comum de clonar fluxo de instância de outro usuário
+    if (req.auth && req.auth.role === 'user') {
+      const { getSessionById } = require('../database/sessionManager')
+      const sourceRecord = await getSessionById(sourceSessionId)
+      if (!sourceRecord || sourceRecord.ownerKeyId !== req.auth.apiKeyId) {
+        return res.status(403).json({ success: false, message: 'Acesso negado à sessão de origem' })
+      }
     }
 
     const source = typebotManager.getFlow(sourceSessionId)

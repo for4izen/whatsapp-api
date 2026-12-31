@@ -1,20 +1,23 @@
+const axios = require('axios')
 const { MessageMedia } = require('whatsapp-web.js')
 const { run, query } = require('./database')
+const TYPEBOT_TEMPLATES = require('./typebotTemplates')
+const aiService = require('./services/aiService')
+const { runAutoChain } = require('./services/flowExecutor')
 
 class TypebotManager {
   constructor() {
     this.flows = {}
-    this.userStates = {} // { `${sessionId}:${chatId}`: { stepId: 'start', lastInteraction: timestamp, isHandover: false, reminderSent: false } }
-    this.reminderTimers = {} // { `${sessionId}:${chatId}`: timeoutHandle }
-    this.processedMessageIds = new Set() // Previne processar a mesma mensagem duas vezes
-    this.chatLocks = new Set() // Previne concorrência se chegarem mensagens simultâneas do mesmo chat
-    this.dirtyStateKeys = new Set() // Persiste apenas estados alterados
+    this.userStates = {} // { `${sessionId}:${chatId}`: { stepId, lastInteraction, isHandover, reminderSent, variables: {} } }
+    this.reminderTimers = {}
+    this.processedMessageIds = new Set()
+    this.chatLocks = new Set()
+    this.dirtyStateKeys = new Set()
     this.stateSaveTimer = null
     this.initStorage()
   }
 
   async initStorage() {
-    // 1. Carregar estados de usuário do SQLite
     try {
       const stateRows = await query('SELECT stateKey, stateData FROM user_states')
       for (const row of stateRows) {
@@ -27,7 +30,6 @@ class TypebotManager {
       this.userStates = {}
     }
 
-    // 2. Carregar fluxos do SQLite
     try {
       const flowRows = await query('SELECT sessionId, flowData FROM typebot_flows')
       for (const row of flowRows) {
@@ -70,9 +72,8 @@ class TypebotManager {
     if (this.stateSaveTimer) {
       clearTimeout(this.stateSaveTimer)
     }
-    // Debounce de 300ms para persistir apenas os estados alterados
     this.stateSaveTimer = setTimeout(async () => {
-      const keysToSave = stateKey || this.dirtyStateKeys.size > 0
+      const keysToSave = this.dirtyStateKeys.size > 0
         ? Array.from(this.dirtyStateKeys)
         : Object.keys(this.userStates)
       this.dirtyStateKeys.clear()
@@ -99,16 +100,53 @@ class TypebotManager {
     }, 300)
   }
 
-  /**
-   * Encontra a opção escolhida com tolerância a digitações humanas comuns
-   * Ex: '1', '1.', '1 - Opção', 'Opção 1', 'Quero a 1', etc.
-   */
+  validateInputValue(rawText, validationType = 'text') {
+    const val = (rawText || '').trim()
+    if (!val) return { valid: false, value: '' }
+
+    switch (validationType) {
+      case 'number': {
+        const normalized = val.replace(',', '.')
+        return { valid: !Number.isNaN(Number(normalized)), value: val }
+      }
+      case 'email': {
+        const ok = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(val)
+        return { valid: ok, value: val.toLowerCase() }
+      }
+      case 'phone': {
+        const digits = val.replace(/\D/g, '')
+        return { valid: digits.length >= 10 && digits.length <= 15, value: digits }
+      }
+      case 'cpf': {
+        const digits = val.replace(/\D/g, '')
+        return { valid: digits.length === 11, value: digits }
+      }
+      default:
+        return { valid: val.length > 0, value: val }
+    }
+  }
+
+  matchKeywordStep(steps, rawText) {
+    const text = (rawText || '').trim().toLowerCase()
+    if (!text || !Array.isArray(steps)) return null
+
+    for (const step of steps) {
+      if (!Array.isArray(step.keywords) || step.keywords.length === 0) continue
+      for (const kw of step.keywords) {
+        const cleanKw = String(kw || '').trim().toLowerCase()
+        if (cleanKw && text.includes(cleanKw)) {
+          return step
+        }
+      }
+    }
+    return null
+  }
+
   matchOption(options, rawText) {
     if (!options || !Array.isArray(options) || options.length === 0) return null
     const text = (rawText || '').trim().toLowerCase()
     if (!text) return null
 
-    // 1. Correspondência exata da tecla ou do label
     const exactMatch = options.find(opt => {
       const key = (opt.key || '').trim().toLowerCase()
       const label = (opt.label || '').trim().toLowerCase()
@@ -116,7 +154,6 @@ class TypebotManager {
     })
     if (exactMatch) return exactMatch
 
-    // 2. Extrai o primeiro número isolado no início ou fim do texto (ex: "1.", "1 -", "1 por favor", "opcao 1")
     const leadingNumberMatch = text.match(/^(\d+)(?:[.\-)\s]|$)/)
     const trailingNumberMatch = text.match(/(?:op[çc][aã]o|numero|item|escolho|quero)\s*(\d+)/i)
     const candidateNumber = leadingNumberMatch ? leadingNumberMatch[1] : (trailingNumberMatch ? trailingNumberMatch[1] : null)
@@ -126,7 +163,6 @@ class TypebotManager {
       if (keyMatch) return keyMatch
     }
 
-    // 3. Correspondência parcial do texto contido no label
     if (text.length >= 3) {
       const partialLabelMatch = options.find(opt => {
         const label = (opt.label || '').trim().toLowerCase()
@@ -156,6 +192,15 @@ class TypebotManager {
       if (!step.id) errors.push(`Etapa #${i + 1} não possui 'id'`)
       if (step.isInitial) hasInitial = true
 
+      if (step.input && step.input.enabled) {
+        if (!step.input.variable || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(step.input.variable)) {
+          errors.push(`Etapa "${step.title || step.id}" possui nome de variável inválido`)
+        }
+        if (step.input.nextStepId && !stepIds.has(step.input.nextStepId)) {
+          errors.push(`Captura na etapa "${step.title || step.id}" aponta para nextStepId inexistente: "${step.input.nextStepId}"`)
+        }
+      }
+
       if (Array.isArray(step.options)) {
         for (const opt of step.options) {
           if (!opt.nextStepId) {
@@ -175,348 +220,38 @@ class TypebotManager {
   }
 
   getTemplates() {
-    return {
-      restaurante: {
-        name: '🍔 Hamburgueria / Restaurante / Delivery',
-        description: 'Cardápio digital, fazer pedido, endereço/taxa de entrega e falar com atendente.',
-        steps: [
-          {
-            id: 'start',
-            title: 'Menu Principal',
-            isInitial: true,
-            mediaUrl: '',
-            message: '{saudacao}, {nome}! 🍔 Bem-vindo(a) ao *Hamburgueria & Delivery Gourmet*!\n\nComo podemos te deliciar hoje? Escolha uma opção abaixo:',
-            options: [
-              { key: '1', label: '📖 Ver Cardápio Digital & Preços', nextStepId: 'step_cardapio' },
-              { key: '2', label: '🛵 Fazer Pedido para Entrega', nextStepId: 'step_pedido' },
-              { key: '3', label: '📍 Taxa de Entrega & Bairros Atendidos', nextStepId: 'step_taxa' },
-              { key: '4', label: '⏰ Horário de Funcionamento & Localização', nextStepId: 'step_horario' },
-              { key: '5', label: '👤 Falar com um Atendente', nextStepId: 'step_atendente' }
-            ]
-          },
-          {
-            id: 'step_cardapio',
-            title: 'Cardápio Digital',
-            isInitial: false,
-            message: '🍟 *Cardápio Completo Gourmet:*\n\n🍔 *Burgers Especiais:*\n- Clássico Artesanal (160g): R$ 28,90\n- Bacon Cheddar Melt: R$ 34,90\n- Triplo Smash Burger: R$ 38,90\n\n🍟 *Acompanhamentos:*\n- Batata Rústica c/ Páprica: R$ 16,00\n- Anéis de Cebola Empanados: R$ 18,00\n\n🥤 *Bebidas:*\n- Refrigerante Lata: R$ 6,00\n- Suco Natural 500ml: R$ 9,00\n\n👉 Acesse nosso cardápio com fotos: https://seusite.com/cardapio',
-            options: [
-              { key: '1', label: 'Fazer meu pedido agora', nextStepId: 'step_pedido' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_pedido',
-            title: 'Como Fazer o Pedido',
-            isInitial: false,
-            message: '🛵 *Faça seu pedido em segundos:*\n\n1. Você pode pedir direto pelo nosso App/Site sem filas:\n🔗 https://seusite.com/pedir\n\n2. Ou nos envie por aqui no formato:\n- *Item / Lanche:*\n- *Bebida:*\n- *Endereço completo com ponto de referência:*\n- *Forma de pagamento (Pix/Cartão/Dinheiro):*\n\nAssim que você enviar, um atendente já vai confirmar seu pedido!',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_taxa',
-            title: 'Taxa de Entrega',
-            isInitial: false,
-            message: '📍 *Entregas e Prazos:*\n\n- Centro e Região: *R$ 5,00* (30-45 min)\n- Zona Sul / Norte: *R$ 8,00* (40-55 min)\n- Demais bairros: sob consulta.\n\n🛵 *Entregas grátis* para pedidos acima de R$ 80,00!',
-            options: [
-              { key: '1', label: 'Fazer Pedido', nextStepId: 'step_pedido' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_horario',
-            title: 'Horário & Local',
-            isInitial: false,
-            message: '⏰ *Horários de Atendimento:*\n- Terça a Domingo: 18h00 às 23h30\n- Segundas: Fechado para descanso da equipe\n\n📍 *Endereço para Retirada no Balcão:*\nAv. Principal, nº 1000 - Centro',
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_atendente',
-            title: 'Atendente Humano',
-            isInitial: false,
-            isHandover: true,
-            message: '👤 Um de nossos atendentes já foi notificado e responderá sua mensagem em breve!\n\nPor favor, digite sua dúvida ou pedido que já vamos te atender.',
-            options: [
-              { key: '0', label: 'Cancelar e voltar ao menu', nextStepId: 'start' }
-            ]
-          }
-        ]
-      },
-      ecommerce: {
-        name: '🛒 Loja Virtual / E-commerce / Vendas',
-        description: 'Catálogo de produtos, rastreamento de compras, trocas/devoluções e vendedor humano.',
-        steps: [
-          {
-            id: 'start',
-            title: 'Menu da Loja',
-            isInitial: true,
-            mediaUrl: '',
-            message: '{saudacao}, {nome}! 🛍️ Bem-vindo(a) à nossa loja oficial!\n\nComo podemos te ajudar hoje? Selecione uma opção:',
-            options: [
-              { key: '1', label: '📦 Rastrear Meu Pedido', nextStepId: 'step_rastreio' },
-              { key: '2', label: '🏷️ Conhecer Produtos & Promoções', nextStepId: 'step_catalogo' },
-              { key: '3', label: '🔄 Trocas, Garantia e Devoluções', nextStepId: 'step_trocas' },
-              { key: '4', label: '💬 Falar com Vendedor / Dúvidas de Compra', nextStepId: 'step_vendedor' }
-            ]
-          },
-          {
-            id: 'step_rastreio',
-            title: 'Rastreio de Pedido',
-            isInitial: false,
-            message: '📦 *Rastreamento de Entrega:*\n\nPara acompanhar o seu envio, informe o seu *número de pedido* ou o *CPF do comprador* logo abaixo.\n\nVocê também pode rastrear direto pelo site da transportadora: https://sualoja.com/rastreio',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_catalogo',
-            title: 'Catálogo & Ofertas',
-            isInitial: false,
-            message: '✨ *Confira nossos destaques da semana!*\n\n🔥 Toda a linha com até *30% OFF* usando o cupom: *PRIMEIRACOMPRA*\n\n🌐 Acesse a loja virtual completa:\nhttps://sualoja.com\n\nFrete grátis para compras acima de R$ 199!',
-            options: [
-              { key: '1', label: 'Tirar dúvidas com um consultor', nextStepId: 'step_vendedor' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_trocas',
-            title: 'Trocas e Devoluções',
-            isInitial: false,
-            message: '🔄 *Política de Trocas e Devoluções:*\n\nVocê tem até 7 dias corridos após o recebimento para solicitar troca ou devolução sem nenhum custo.\n\nPara iniciar o processo, envie o número do pedido e fotos do produto aqui neste chat.',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_vendedor',
-            title: 'Consultor de Vendas',
-            isInitial: false,
-            isHandover: true,
-            message: '👤 Um de nossos consultores de vendas já vai te atender!\n\nPor favor, envie qual produto você tem interesse ou o que precisa.',
-            options: [
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          }
-        ]
-      },
-      clinica: {
-        name: '🏥 Clínica / Consultório / Salão & Barbearia',
-        description: 'Agendamento de horário, especialidades/serviços, valores e endereço.',
-        steps: [
-          {
-            id: 'start',
-            title: 'Recepção / Boas-vindas',
-            isInitial: true,
-            mediaUrl: '',
-            message: '{saudacao}, {nome}! 🩺 Bem-vindo(a) à nossa Central de Agendamentos e Informações.\n\nPor favor, escolha uma opção para continuarmos:',
-            options: [
-              { key: '1', label: '📅 Agendar ou Remarcar Consulta / Horário', nextStepId: 'step_agendamento' },
-              { key: '2', label: '📋 Especialidades & Procedimentos Realizados', nextStepId: 'step_especialidades' },
-              { key: '3', label: '📍 Endereço, Estacionamento & Como Chegar', nextStepId: 'step_local' },
-              { key: '4', label: '💳 Convênios & Formas de Pagamento', nextStepId: 'step_convenios' },
-              { key: '5', label: '👩‍⚕️ Falar com a Recepção', nextStepId: 'step_recepcao' }
-            ]
-          },
-          {
-            id: 'step_agendamento',
-            title: 'Agendamento de Horário',
-            isInitial: false,
-            message: '📅 *Agendamento de Horários:*\n\nPor favor, envie na sequência:\n1. *Nome completo do paciente:*\n2. *Especialidade ou procedimento desejado:*\n3. *Melhor dia da semana e período (Manhã/Tarde):*\n\nNossa secretária verificará os horários disponíveis na agenda e te responderá a seguir!',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_especialidades',
-            title: 'Especialidades e Tratamentos',
-            isInitial: false,
-            message: '📋 *Nossos Serviços e Especialidades:*\n\n- Consultas Gerais e Preventivas\n- Avaliações Especializadas\n- Exames de Rotina\n- Procedimentos Estéticos e Cuidados Personalizados\n\nTodos os atendimentos contam com equipe qualificada e equipamentos de ponta.',
-            options: [
-              { key: '1', label: 'Quero agendar uma avaliação', nextStepId: 'step_agendamento' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_local',
-            title: 'Endereço e Acesso',
-            isInitial: false,
-            message: '📍 *Onde Estamos:*\n\nRua das Palmeiras, nº 450 - Sala 302, Edifício Medical Center.\n\n🚗 *Estacionamento:* Temos convênio com o estacionamento ao lado.\n🗺️ *Google Maps:* https://maps.google.com/?q=clinica',
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_convenios',
-            title: 'Convênios e Pagamentos',
-            isInitial: false,
-            message: '💳 *Atendimento Particular e Convênios:*\n\n- Aceitamos os principais planos de saúde.\n- Consultas particulares com parcelamento em até 6x no cartão ou desconto no Pix.\n- Emitimos recibo com CNPJ para reembolso em qualquer convênio!',
-            options: [
-              { key: '1', label: 'Falar com a recepção sobre meu convênio', nextStepId: 'step_recepcao' },
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_recepcao',
-            title: 'Recepção Humana',
-            isInitial: false,
-            isHandover: true,
-            message: '👩‍⚕️ Olá! Um membro da nossa recepção já vai responder sua mensagem.\n\nSe já quiser adiantar sua dúvida ou pedido, fique à vontade!',
-            options: [
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          }
-        ]
-      },
-      servicos: {
-        name: '💼 Prestação de Serviços / Consultoria / Agência',
-        description: 'Serviços prestados, portfólio, orçamento personalizado e reunião com consultor.',
-        steps: [
-          {
-            id: 'start',
-            title: 'Boas-vindas Consultoria',
-            isInitial: true,
-            mediaUrl: '',
-            message: '{saudacao}, {nome}! 💼 Bem-vindo(a) à nossa empresa de Soluções e Serviços.\n\nComo podemos impulsionar seus projetos hoje? Selecione uma opção:',
-            options: [
-              { key: '1', label: '🎯 Conhecer Nossos Serviços', nextStepId: 'step_servicos' },
-              { key: '2', label: '📊 Solicitar Proposta / Orçamento', nextStepId: 'step_orcamento' },
-              { key: '3', label: '🏆 Portfólio & Casos de Sucesso', nextStepId: 'step_portfolio' },
-              { key: '4', label: '🤝 Falar Diretamente com um Consultor', nextStepId: 'step_consultor' }
-            ]
-          },
-          {
-            id: 'step_servicos',
-            title: 'Nossos Serviços',
-            isInitial: false,
-            message: '🎯 *Principais Soluções Oferecidas:*\n\n1. *Consultoria Especializada:* Diagnóstico completo e plano estratégico.\n2. *Desenvolvimento Sob Medida:* Softwares, automações e integrações.\n3. *Gestão e Aceleração:* Foco em resultados rápidos e escalabilidade.\n\nMais detalhes em: https://seusite.com/servicos',
-            options: [
-              { key: '1', label: 'Solicitar Orçamento', nextStepId: 'step_orcamento' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_orcamento',
-            title: 'Solicitar Orçamento',
-            isInitial: false,
-            message: '📊 *Solicitação de Proposta:* \n\nPara montarmos uma proposta assertiva, conte-nos brevemente:\n- Qual é o objetivo do seu projeto?\n- Qual o prazo ideal de implementação?\n\nNossa equipe técnica entrará em contato para apresentar um orçamento sem compromisso!',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_portfolio',
-            title: 'Portfólio',
-            isInitial: false,
-            message: '🏆 *Casos de Sucesso e Projetos Entregues:*\n\nJá transformamos a operação de dezenas de empresas em todo o país!\n\nVeja nosso portfólio completo com avaliações de clientes:\n🌐 https://seusite.com/cases',
-            options: [
-              { key: '1', label: 'Falar com um Consultor', nextStepId: 'step_consultor' },
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_consultor',
-            title: 'Atendimento Consultivo',
-            isInitial: false,
-            isHandover: true,
-            message: '🤝 Perfeito! Um de nossos consultores especialistas assumirá este atendimento agora.\n\nAguarde um instante que já vamos conversar.',
-            options: [
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          }
-        ]
-      },
-      geral: {
-        name: '🏢 Atendimento Geral / SAC & Suporte',
-        description: 'Dúvidas frequentes, planos/preços, 2ª via financeira e suporte humanizado.',
-        steps: [
-          {
-            id: 'start',
-            title: 'Menu Principal',
-            isInitial: true,
-            mediaUrl: '',
-            message: '{saudacao}, {nome}! 👋 Seja bem-vindo(a) à nossa Central de Atendimento.\n\nEscolha o assunto desejado para prosseguirmos:',
-            options: [
-              { key: '1', label: '🚀 Planos, Preços e Novas Contratações', nextStepId: 'step_planos' },
-              { key: '2', label: '💳 Financeiro / 2ª Via de Fatura e Pix', nextStepId: 'step_financeiro' },
-              { key: '3', label: '❓ Dúvidas Frequentes & Tutoriais', nextStepId: 'step_duvidas' },
-              { key: '4', label: '👤 Falar com Atendente Humano', nextStepId: 'step_humano' }
-            ]
-          },
-          {
-            id: 'step_planos',
-            title: 'Planos e Preços',
-            isInitial: false,
-            message: '🚀 *Conheça Nossos Planos:*\n\n- *Básico:* R$ 49/mês (Ideal para começar)\n- *Profissional:* R$ 99/mês (Mais recursos e integrações)\n- *Enterprise:* Personalizado para grandes volumes\n\nTodos com suporte dedicado e ativação imediata!',
-            options: [
-              { key: '1', label: 'Contratar agora com um especialista', nextStepId: 'step_humano' },
-              { key: '0', label: 'Voltar ao Menu Principal', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_financeiro',
-            title: 'Financeiro',
-            isInitial: false,
-            message: '💳 *Segunda Via e Financeiro:*\n\nVocê pode gerar a 2ª via do seu boleto ou chave Pix no portal do cliente: https://financeiro.seusite.com\n\nOu aguarde um atendente para consultar seu cadastro.',
-            isHandover: true,
-            options: [
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_duvidas',
-            title: 'Dúvidas Frequentes',
-            isInitial: false,
-            message: '❓ *Ajuda e FAQ:*\n\nNossa Central de Conhecimento conta com respostas para as principais dúvidas e passo a passo em vídeo:\n👉 https://ajuda.seusite.com',
-            options: [
-              { key: '1', label: 'Ainda preciso de ajuda humana', nextStepId: 'step_humano' },
-              { key: '0', label: 'Voltar ao Menu', nextStepId: 'start' }
-            ]
-          },
-          {
-            id: 'step_humano',
-            title: 'Atendimento Humano',
-            isInitial: false,
-            isHandover: true,
-            message: '👤 Um de nossos atendentes entrará na conversa em instantes.\n\nPor favor, relate o que precisa para agilizarmos seu atendimento!',
-            options: [
-              { key: '0', label: 'Cancelar e voltar ao menu', nextStepId: 'start' }
-            ]
-          }
-        ]
-      }
-    }
+    return TYPEBOT_TEMPLATES
   }
 
   getDefaultConfig(sessionId) {
-    const templates = this.getTemplates()
-    const defaultTemplate = templates.geral
-
+    const defaultTemplate = TYPEBOT_TEMPLATES.geral
     return {
       enabled: false,
       ignoreGroups: true,
       resetKeyword: 'menu',
       sessionTimeoutMinutes: 30,
       handoverTimeoutMinutes: 60,
-      typingDelaySeconds: 2, // Efeito "Digitando..." por X segundos
-      simulateTyping: true,  // Ativa chat.sendStateTyping()
+      typingDelaySeconds: 2,
+      simulateTyping: true,
       invalidOptionMessage: 'Opção inválida! Por favor, escolha uma das opções abaixo:',
       reminderEnabled: false,
       reminderTimeoutMinutes: 5,
       reminderMessage: 'Ainda está por aí, {nome}? Digite uma opção para prosseguir ou 0 para o menu principal:',
-      // Horário comercial / Atendimento e ausência
       businessHours: {
         enabled: false,
-        days: [1, 2, 3, 4, 5], // 0=Dom, 1=Seg... 6=Sab
+        days: [1, 2, 3, 4, 5],
         startTime: '08:00',
         endTime: '18:00',
         outOfHoursMessage: 'Olá {nome}! No momento nosso time está fora do horário de atendimento comercial (Segunda a Sexta, das 08h às 18h).\n\nSua mensagem foi recebida e responderemos logo no início do próximo expediente!'
+      },
+      ai: {
+        enabled: false,
+        provider: 'gemini',
+        apiKey: '',
+        model: '',
+        systemPrompt: 'Você é um assistente virtual prestativo e objetivo atendendo via WhatsApp. Responda de forma clara e curta.',
+        useAsFallback: true,
+        maxHistory: 8
       },
       stats: {
         totalInteractions: 0,
@@ -565,24 +300,19 @@ class TypebotManager {
     const stateKey = `${sessionId}:${chatId}`
     this.clearReminder(stateKey)
 
-    // Apenas agenda se o lembrete estiver ativo, a etapa tiver opções e não for handover
     if (!flow.reminderEnabled || !step.options || step.options.length === 0 || step.isHandover) {
       return
     }
 
     const waitMs = (flow.reminderTimeoutMinutes || 5) * 60 * 1000
-
     this.reminderTimers[stateKey] = setTimeout(async () => {
       try {
         const userState = this.userStates[stateKey]
-        // Se o usuário ainda estiver na mesma etapa e ainda não tiver respondido
         if (!userState || userState.reminderSent || userState.stepId !== step.id || userState.isHandover) {
           return
         }
 
         userState.reminderSent = true
-
-        // Formatar mensagem do lembrete com as opções da etapa
         const customPrompt = (flow.reminderMessage || 'Ainda está por aí, {nome}? Digite uma opção para prosseguir ou 0 para o menu principal:')
           .replace(/{nome}/gi, contactName ? contactName.trim() : 'amigo(a)')
 
@@ -645,7 +375,7 @@ class TypebotManager {
     if (!businessHours || !businessHours.enabled) return true
 
     const now = new Date()
-    const day = now.getDay() // 0=Dom, 1=Seg... 6=Sab
+    const day = now.getDay()
     const activeDays = businessHours.days || [1, 2, 3, 4, 5]
     if (!activeDays.includes(day)) return false
 
@@ -659,11 +389,23 @@ class TypebotManager {
     return currentMinutes >= startMinutes && currentMinutes <= endMinutes
   }
 
-  formatStepMessage(step, contactName = '', phone = '') {
-    let msg = (step.message || '')
+  interpolateText(rawText, contactName = '', phone = '', variables = {}) {
+    let msg = (rawText || '')
       .replace(/{nome}/gi, contactName ? contactName.trim() : 'amigo(a)')
       .replace(/{numero}/gi, phone ? phone.replace('@c.us', '') : '')
       .replace(/{saudacao}/gi, this.getGreeting())
+
+    if (variables && typeof variables === 'object') {
+      for (const [k, v] of Object.entries(variables)) {
+        const safeKey = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        msg = msg.replace(new RegExp(`\\{${safeKey}\\}`, 'gi'), String(v ?? ''))
+      }
+    }
+    return msg
+  }
+
+  formatStepMessage(step, contactName = '', phone = '', variables = {}) {
+    let msg = this.interpolateText(step.message || '', contactName, phone, variables)
 
     if (step.options && step.options.length > 0) {
       const optionsText = step.options.map(opt => `*[${opt.key}]* ${opt.label}`).join('\n')
@@ -671,6 +413,41 @@ class TypebotManager {
     }
 
     return msg.trim()
+  }
+
+  splitBalloons(formattedText) {
+    return String(formattedText || '')
+      .split(/\r?\n\s*---\s*\r?\n/)
+      .map(part => part.trim())
+      .filter(Boolean)
+  }
+
+  async triggerStepWebhook(sessionId, chatId, contactName, step, variables = {}, userMessage = '') {
+    if (!step || !step.webhookUrl || !this.isSafeMediaUrl(step.webhookUrl)) return null
+    try {
+      const res = await axios.post(step.webhookUrl, {
+        event: 'typebot_step_reached',
+        sessionId,
+        chatId,
+        contactName,
+        stepId: step.id,
+        stepTitle: step.title,
+        userMessage,
+        variables,
+        timestamp: new Date().toISOString()
+      }, { timeout: 8000 })
+      if (res && res.data && typeof res.data === 'object') {
+        return {
+          variables: (res.data.variables && typeof res.data.variables === 'object') ? res.data.variables : null,
+          message: typeof res.data.message === 'string' && res.data.message.trim() ? res.data.message.trim() : null,
+          nextStepId: typeof res.data.nextStepId === 'string' && res.data.nextStepId.trim() ? res.data.nextStepId.trim() : null
+        }
+      }
+      return null
+    } catch (err) {
+      console.error(`[TypebotManager] Erro no webhook da etapa ${step.id}:`, err.message)
+      return null
+    }
   }
 
   async handleIncomingMessage(sessionId, message, client) {
@@ -685,19 +462,14 @@ class TypebotManager {
 
       if (message.fromMe) return
 
-      // Ignorar atualizações de status / stories para o chatbot
       if (message.isStatus || message.from === 'status@broadcast' || message.to === 'status@broadcast') {
         return
       }
 
-      // Deduplicação: ignorar se esta mesma mensagem já foi recebida/processada
       const msgId = message.id?._serialized || message.id?.id || message.id
       if (msgId) {
-        if (this.processedMessageIds.has(msgId)) {
-          return
-        }
+        if (this.processedMessageIds.has(msgId)) return
         this.processedMessageIds.add(msgId)
-        // Manter tamanho do cache sob controle (máximo 1500 IDs)
         if (this.processedMessageIds.size > 1500) {
           const first = this.processedMessageIds.values().next().value
           this.processedMessageIds.delete(first)
@@ -709,17 +481,11 @@ class TypebotManager {
       if (!text) return
 
       stateKey = `${sessionId}:${chatId}`
-
-      // Trava de concorrência: se já está processando uma mensagem deste mesmo contato, descarta evento duplo
-      if (this.chatLocks.has(stateKey)) {
-        return
-      }
+      if (this.chatLocks.has(stateKey)) return
       this.chatLocks.add(stateKey)
 
-      // O contato interagiu: limpar imediatamente qualquer timer de lembrete pendente
       this.clearReminder(stateKey)
 
-      // Verificar Horário Comercial
       if (!this.isWithinBusinessHours(flow.businessHours)) {
         let contactName = ''
         try {
@@ -727,11 +493,12 @@ class TypebotManager {
           contactName = contact.pushname || contact.name || ''
         } catch (_) {}
 
-        const outOfHoursMsg = (flow.businessHours?.outOfHoursMessage || 'Olá! Nosso expediente de atendimento encerrou por hoje. Responderemos assim que retornarmos!')
-          .replace(/{nome}/gi, contactName ? contactName.trim() : 'amigo(a)')
-          .replace(/{saudacao}/gi, this.getGreeting())
+        const outOfHoursMsg = this.interpolateText(
+          flow.businessHours?.outOfHoursMessage || 'Olá! Nosso expediente de atendimento encerrou por hoje. Responderemos assim que retornarmos!',
+          contactName,
+          chatId
+        )
 
-        // Evita responder repetidamente a cada mensagem fora do expediente (limite de 1 resposta a cada 2 horas por contato)
         const lastOutOfHourKey = `outOfHours:${sessionId}:${chatId}`
         const lastSent = this.userStates[lastOutOfHourKey]
         if (!lastSent || (Date.now() - lastSent > 2 * 60 * 60 * 1000)) {
@@ -766,9 +533,7 @@ class TypebotManager {
       try {
         const contact = await message.getContact()
         contactName = contact.pushname || contact.name || ''
-      } catch (err) {
-        // Fallback
-      }
+      } catch (_) {}
 
       const steps = flow.steps || []
       const initialStep = steps.find(s => s.isInitial) || steps[0]
@@ -776,82 +541,230 @@ class TypebotManager {
 
       let nextStep = null
       let isInvalidOption = false
+      let customValidationError = null
+      let aiDirectReply = null
+      const currentVars = (userState && userState.variables) ? { ...userState.variables } : {}
+      const currentAiHistory = (userState && Array.isArray(userState.aiHistory)) ? [...userState.aiHistory] : []
 
       const isResetCmd = text.toLowerCase() === (flow.resetKeyword || 'menu').toLowerCase() || (userState && text === '0')
       if (!userState || isResetCmd) {
-        nextStep = initialStep
+        const kwStep = !isResetCmd ? this.matchKeywordStep(steps, text) : null
+        nextStep = kwStep || initialStep
         this.userStates[stateKey] = {
-          stepId: initialStep.id,
+          stepId: nextStep.id,
           lastInteraction: now,
-          isHandover: !!initialStep.isHandover,
-          reminderSent: false
+          isHandover: !!nextStep.isHandover,
+          reminderSent: false,
+          variables: isResetCmd ? {} : currentVars,
+          aiHistory: isResetCmd ? [] : currentAiHistory
         }
         this.saveUserStates(stateKey)
       } else {
         const currentStep = steps.find(s => s.id === userState.stepId) || initialStep
-        const options = currentStep.options || []
 
-        const chosen = this.matchOption(options, text)
-
-        if (chosen) {
-          nextStep = steps.find(s => s.id === chosen.nextStepId)
-          if (!nextStep) {
-            nextStep = initialStep
+        // Modo Etapa de Conversa Livre com IA
+        if (currentStep.isAiStep && flow.ai && flow.ai.enabled && flow.ai.apiKey) {
+          const kwStep = this.matchKeywordStep(steps, text)
+          if (kwStep && kwStep.id !== currentStep.id) {
+            nextStep = kwStep
+            this.userStates[stateKey] = {
+              stepId: nextStep.id,
+              lastInteraction: now,
+              isHandover: !!nextStep.isHandover,
+              reminderSent: false,
+              variables: currentVars,
+              aiHistory: currentAiHistory
+            }
+            this.saveUserStates(stateKey)
+          } else {
+            aiDirectReply = await aiService.generateReply({
+              provider: flow.ai.provider,
+              apiKey: flow.ai.apiKey,
+              model: flow.ai.model,
+              systemPrompt: currentStep.aiPrompt || flow.ai.systemPrompt,
+              history: currentAiHistory,
+              userMessage: text,
+              contactName,
+              variables: currentVars
+            })
+            nextStep = currentStep
+            if (aiDirectReply) {
+              const maxHist = Math.max(2, parseInt(flow.ai.maxHistory, 10) || 8)
+              currentAiHistory.push({ role: 'user', content: text }, { role: 'assistant', content: aiDirectReply })
+              while (currentAiHistory.length > maxHist * 2) currentAiHistory.shift()
+            }
+            this.userStates[stateKey] = {
+              ...this.userStates[stateKey],
+              lastInteraction: now,
+              reminderSent: false,
+              aiHistory: currentAiHistory
+            }
+            this.saveUserStates(stateKey)
           }
-          this.userStates[stateKey] = {
-            stepId: nextStep.id,
-            lastInteraction: now,
-            isHandover: !!nextStep.isHandover,
-            reminderSent: false
+        } else if (currentStep.input && currentStep.input.enabled && currentStep.input.variable) {
+          // Modo Captura de Variável (input)
+          const check = this.validateInputValue(text, currentStep.input.validation || 'text')
+          if (check.valid) {
+            currentVars[currentStep.input.variable] = check.value
+            nextStep = steps.find(s => s.id === currentStep.input.nextStepId) || initialStep
+            this.userStates[stateKey] = {
+              stepId: nextStep.id,
+              lastInteraction: now,
+              isHandover: !!nextStep.isHandover,
+              reminderSent: false,
+              variables: currentVars,
+              aiHistory: currentAiHistory
+            }
+            this.saveUserStates(stateKey)
+          } else {
+            isInvalidOption = true
+            customValidationError = currentStep.input.errorMessage || 'Valor inválido. Por favor, tente novamente:'
+            nextStep = currentStep
+            this.userStates[stateKey].lastInteraction = now
+            this.userStates[stateKey].reminderSent = false
+            this.saveUserStates(stateKey)
           }
-          this.saveUserStates(stateKey)
         } else {
-          isInvalidOption = true
-          nextStep = currentStep
-          this.userStates[stateKey].lastInteraction = now
-          this.userStates[stateKey].reminderSent = false
-          this.saveUserStates(stateKey)
+          // Modo Menu / Opções + Fallback por Palavra-Chave ou IA
+          const options = currentStep.options || []
+          const chosen = this.matchOption(options, text)
+          const kwStep = !chosen ? this.matchKeywordStep(steps, text) : null
+
+          if (chosen || kwStep) {
+            nextStep = chosen ? (steps.find(s => s.id === chosen.nextStepId) || initialStep) : kwStep
+            this.userStates[stateKey] = {
+              stepId: nextStep.id,
+              lastInteraction: now,
+              isHandover: !!nextStep.isHandover,
+              reminderSent: false,
+              variables: currentVars,
+              aiHistory: currentAiHistory
+            }
+            this.saveUserStates(stateKey)
+          } else if (flow.ai && flow.ai.enabled && flow.ai.useAsFallback && flow.ai.apiKey) {
+            aiDirectReply = await aiService.generateReply({
+              provider: flow.ai.provider,
+              apiKey: flow.ai.apiKey,
+              model: flow.ai.model,
+              systemPrompt: flow.ai.systemPrompt,
+              history: currentAiHistory,
+              userMessage: text,
+              contactName,
+              variables: currentVars
+            })
+            nextStep = currentStep
+            if (aiDirectReply) {
+              const maxHist = Math.max(2, parseInt(flow.ai.maxHistory, 10) || 8)
+              currentAiHistory.push({ role: 'user', content: text }, { role: 'assistant', content: aiDirectReply })
+              while (currentAiHistory.length > maxHist * 2) currentAiHistory.shift()
+              this.userStates[stateKey].aiHistory = currentAiHistory
+            } else {
+              isInvalidOption = true
+            }
+            this.userStates[stateKey].lastInteraction = now
+            this.userStates[stateKey].reminderSent = false
+            this.saveUserStates(stateKey)
+          } else {
+            isInvalidOption = true
+            nextStep = currentStep
+            this.userStates[stateKey].lastInteraction = now
+            this.userStates[stateKey].reminderSent = false
+            this.saveUserStates(stateKey)
+          }
         }
       }
 
       if (nextStep) {
-        let responseBody = this.formatStepMessage(nextStep, contactName)
-        if (isInvalidOption) {
-          responseBody = `⚠️ ${flow.invalidOptionMessage || 'Opção inválida!'}\n\n${responseBody}`
+        let activeVars = this.userStates[stateKey]?.variables || {}
+        let webhookOverrideMessage = null
+
+        // Executa blocos encadeados automáticos (HTTP -> IA -> Condição/IF) até chegar em um bloco de mensagem
+        if (!isInvalidOption && !aiDirectReply && nextStep.type && nextStep.type !== 'message') {
+          const chainResult = await runAutoChain(nextStep, steps, {
+            sessionId,
+            chatId,
+            contactName,
+            userMessage: text,
+            variables: activeVars,
+            flowAi: flow.ai
+          })
+          if (chainResult.finalStep) {
+            nextStep = chainResult.finalStep
+            activeVars = chainResult.variables
+            this.userStates[stateKey].stepId = nextStep.id
+            this.userStates[stateKey].isHandover = !!nextStep.isHandover
+            this.userStates[stateKey].variables = activeVars
+            this.saveUserStates(stateKey)
+          }
         }
 
-        // 1. Efeito Humano: "Digitando..." e Delay
-        if (flow.simulateTyping !== false) {
-          try {
-            const chat = await client.getChatById(chatId)
-            if (chat && typeof chat.sendStateTyping === 'function') {
-              await chat.sendStateTyping()
+        // Webhook síncrono (2 vias) opcional em bloco de mensagem: pode retornar variables, nextStepId e/ou message
+        if (!isInvalidOption && !aiDirectReply && nextStep.webhookUrl) {
+          const whResult = await this.triggerStepWebhook(sessionId, chatId, contactName, nextStep, activeVars, text)
+          if (whResult) {
+            if (whResult.variables) {
+              activeVars = { ...activeVars, ...whResult.variables }
+              this.userStates[stateKey].variables = activeVars
+              this.saveUserStates(stateKey)
             }
-          } catch (e) {
-            // Silencioso se der erro no sendStateTyping
+            if (whResult.nextStepId) {
+              const redirected = steps.find(s => s.id === whResult.nextStepId)
+              if (redirected) {
+                nextStep = redirected
+                this.userStates[stateKey].stepId = redirected.id
+                this.userStates[stateKey].isHandover = !!redirected.isHandover
+                this.saveUserStates(stateKey)
+              }
+            }
+            if (whResult.message) {
+              webhookOverrideMessage = this.interpolateText(whResult.message, contactName, chatId, activeVars)
+            }
+          }
+        }
+
+        let responseBody = aiDirectReply || webhookOverrideMessage || this.formatStepMessage(nextStep, contactName, chatId, activeVars)
+        if (isInvalidOption && !aiDirectReply) {
+          const errPrefix = customValidationError || flow.invalidOptionMessage || 'Opção inválida!'
+          responseBody = `⚠️ ${errPrefix}\n\n${responseBody}`
+        }
+
+        const sendTyping = async (delayMs) => {
+          if (flow.simulateTyping !== false) {
+            try {
+              const chat = await client.getChatById(chatId)
+              if (chat && typeof chat.sendStateTyping === 'function') {
+                await chat.sendStateTyping()
+              }
+            } catch (_) {}
+          }
+          if (delayMs > 0) {
+            await new Promise(res => setTimeout(res, delayMs))
           }
         }
 
         const typingDelay = Math.max(0, (flow.typingDelaySeconds !== undefined ? flow.typingDelaySeconds : 2)) * 1000
-        if (typingDelay > 0) {
-          await new Promise(res => setTimeout(res, typingDelay))
-        }
+        const balloons = this.splitBalloons(responseBody)
 
-        // 2. Envio de Mídia / Imagem se houver mediaUrl pública válida na etapa
-        if (this.isSafeMediaUrl(nextStep.mediaUrl)) {
-          try {
-            const media = await MessageMedia.fromUrl(nextStep.mediaUrl, { unsafeMime: true })
-            await client.sendMessage(chatId, media, { caption: responseBody })
-          } catch (mediaErr) {
-            console.error(`[TypebotManager] Erro ao carregar mídia ${nextStep.mediaUrl}:`, mediaErr.message)
-            // Fallback para texto caso falhe o download da mídia
-            await client.sendMessage(chatId, responseBody)
+        await sendTyping(typingDelay)
+
+        for (let i = 0; i < balloons.length; i++) {
+          const part = balloons[i]
+          if (i > 0) {
+            await sendTyping(800)
           }
-        } else {
-          await client.sendMessage(chatId, responseBody)
+          if (i === 0 && !aiDirectReply && this.isSafeMediaUrl(nextStep.mediaUrl)) {
+            try {
+              const media = await MessageMedia.fromUrl(nextStep.mediaUrl, { unsafeMime: true })
+              await client.sendMessage(chatId, media, { caption: part })
+            } catch (mediaErr) {
+              console.error(`[TypebotManager] Erro ao carregar mídia ${nextStep.mediaUrl}:`, mediaErr.message)
+              await client.sendMessage(chatId, part)
+            }
+          } else {
+            await client.sendMessage(chatId, part)
+          }
         }
 
-        // 3. Atualizar Estatísticas do Funil
         this.incrementStats(sessionId, nextStep.id, !!nextStep.isHandover)
 
         this.addLog(sessionId, {
@@ -864,7 +777,6 @@ class TypebotManager {
           isHandover: !!nextStep.isHandover
         })
 
-        // Agendar lembrete automático se o usuário não responder
         this.scheduleReminder(sessionId, chatId, contactName, nextStep, flow, client)
       }
     } catch (error) {
@@ -916,8 +828,7 @@ class TypebotManager {
     this.saveSessionFlow(sessionId)
   }
 
-  // Simulador de Chat para o Dashboard testar sem celular
-  simulateStep(sessionId, text, currentStepId = null, contactName = 'Usuário Teste') {
+  async simulateStep(sessionId, text, currentStepId = null, contactName = 'Usuário Teste', variables = {}) {
     const flow = this.getFlow(sessionId)
     const steps = flow.steps || []
     const initialStep = steps.find(s => s.isInitial) || steps[0]
@@ -927,44 +838,60 @@ class TypebotManager {
 
     const cleanText = (text || '').trim()
     const isResetCmd = cleanText.toLowerCase() === (flow.resetKeyword || 'menu').toLowerCase() || cleanText === '0'
+    let nextVars = { ...(variables || {}) }
 
     let nextStep = null
     let isInvalidOption = false
+    let customValidationError = null
 
-    if (!currentStepId) {
-      // Primeira mensagem do contato: entrega o menu inicial diretamente
-      nextStep = initialStep
-    } else if (currentStepId === initialStep.id || isResetCmd) {
-      if (isResetCmd) {
-        nextStep = initialStep
-      } else {
-        // Encontrar opção do menu inicial
-        const options = initialStep.options || []
-        const chosen = this.matchOption(options, cleanText)
-
-        if (chosen) {
-          nextStep = steps.find(s => s.id === chosen.nextStepId) || initialStep
-        } else {
-          isInvalidOption = true
-          nextStep = initialStep
-        }
-      }
+    if (!currentStepId || isResetCmd) {
+      const kwStep = !isResetCmd ? this.matchKeywordStep(steps, cleanText) : null
+      nextStep = kwStep || initialStep
     } else {
       const current = steps.find(s => s.id === currentStepId) || initialStep
-      const options = current.options || []
-      const chosen = this.matchOption(options, cleanText)
-
-      if (chosen) {
-        nextStep = steps.find(s => s.id === chosen.nextStepId) || initialStep
+      if (current.input && current.input.enabled && current.input.variable) {
+        const check = this.validateInputValue(cleanText, current.input.validation || 'text')
+        if (check.valid) {
+          nextVars[current.input.variable] = check.value
+          nextStep = steps.find(s => s.id === current.input.nextStepId) || initialStep
+        } else {
+          isInvalidOption = true
+          customValidationError = current.input.errorMessage || 'Valor inválido!'
+          nextStep = current
+        }
       } else {
-        isInvalidOption = true
-        nextStep = current
+        const options = current.options || []
+        const chosen = this.matchOption(options, cleanText)
+        const kwStep = !chosen ? this.matchKeywordStep(steps, cleanText) : null
+        if (chosen) {
+          nextStep = steps.find(s => s.id === chosen.nextStepId) || initialStep
+        } else if (kwStep) {
+          nextStep = kwStep
+        } else {
+          isInvalidOption = true
+          nextStep = current
+        }
       }
     }
 
-    let responseBody = this.formatStepMessage(nextStep, contactName)
+    if (!isInvalidOption && nextStep && nextStep.type && nextStep.type !== 'message') {
+      const chainResult = await runAutoChain(nextStep, steps, {
+        sessionId,
+        chatId: 'simulator@c.us',
+        contactName,
+        userMessage: cleanText,
+        variables: nextVars,
+        flowAi: flow.ai
+      })
+      if (chainResult.finalStep) {
+        nextStep = chainResult.finalStep
+        nextVars = chainResult.variables
+      }
+    }
+
+    let responseBody = this.formatStepMessage(nextStep, contactName, '', nextVars)
     if (isInvalidOption) {
-      responseBody = `⚠️ ${flow.invalidOptionMessage || 'Opção inválida!'}\n\n${responseBody}`
+      responseBody = `⚠️ ${customValidationError || flow.invalidOptionMessage || 'Opção inválida!'}\n\n${responseBody}`
     }
 
     return {
@@ -974,6 +901,8 @@ class TypebotManager {
       isHandover: !!nextStep.isHandover,
       mediaUrl: nextStep.mediaUrl || '',
       response: responseBody,
+      balloons: this.splitBalloons(responseBody),
+      variables: nextVars,
       options: nextStep.options || []
     }
   }
@@ -989,7 +918,6 @@ class TypebotManager {
         console.error(`[TypebotManager] Erro ao persistir log no SQLite para ${sessionId}:`, err.message)
       })
 
-      // Mantém array leve na memória para o dashboard
       if (this.flows[sessionId]) {
         if (!this.flows[sessionId].logs) {
           this.flows[sessionId].logs = []
@@ -1003,7 +931,6 @@ class TypebotManager {
       console.error(`[TypebotManager] Erro ao gravar log para ${sessionId}:`, err.message)
     }
   }
-
 }
 
 module.exports = new TypebotManager()

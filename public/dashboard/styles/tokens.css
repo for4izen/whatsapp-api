@@ -1,0 +1,53 @@
+/* ==========================================================================
+   DESIGN SYSTEM TOKENS — WhatsApp Manager SaaS UI
+   ========================================================================== */
+:root {
+  /* Palette: Obsidian Dark + Emerald Accent */
+  --bg-app: #070b14;
+  --bg-surface: #0e1525;
+  --bg-elevated: #141e33;
+  --bg-hover: #1a2742;
+  --bg-input: #0a101d;
+
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-color: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(148, 163, 184, 0.30);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  /* Brand & Semantic */
+  --wa-green: #10b981;
+  --wa-green-hover: #059669;
+  --wa-green-soft: rgba(16, 185, 129, 0.14);
+  --accent-blue: #3b82f6;
+  --accent-blue-soft: rgba(59, 130, 246, 0.14);
+  --accent-yellow: #f59e0b;
+  --accent-yellow-soft: rgba(245, 158, 11, 0.14);
+  --accent-red: #ef4444;
+  --accent-red-soft: rgba(239, 68, 68, 0.14);
+  --accent-purple: #8b5cf6;
+
+  /* Typography */
+  --font-sans: 'Plus Jakarta Sans', 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Outfit', 'Plus Jakarta Sans', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 9999px;
+
+  /* Elevation */
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
+  --shadow-glow-green: 0 0 0 3px rgba(16, 185, 129, 0.22);
+
+  /* Transitions */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 150ms var(--ease);
+  --t-base: 220ms var(--ease);
+}

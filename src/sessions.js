@@ -81,14 +81,16 @@ const restoreSessions = () => {
         if (err) console.error('Failed to read sessions folder:', err.message)
         return
       }
-      // Iterate through the files in the parent folder
+      // Iterate through the files in the parent folder (staggered to avoid Chrome boot contention)
+      let delayIndex = 0
       for (const file of files) {
-        // Use regular expression to extract the string from the folder name
         const match = file.match(/^session-(.+)$/)
         if (match) {
           const sessionId = match[1]
+          const delayMs = delayIndex * 3000
+          delayIndex++
           console.log('existing session detected', sessionId)
-          setupSession(sessionId)
+          setTimeout(() => setupSession(sessionId), delayMs)
         }
       }
     })
